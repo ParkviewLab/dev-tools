@@ -57,7 +57,10 @@ git bump minor     # 0.1.6 -> 0.2.0
 git bump major     # 0.2.0 -> 1.0.0
 git bump release   # finalize a dev cycle (drop the .devN) — see below
 git bump 0.1.7     # explicit version
+git bump -h        # print the usage and change nothing
 ```
+
+The argument is checked before anything is written. It must be a bump kind or an exact version in the form the source of truth takes, as the handbook's `releases.md` sets them: for `pyproject.toml` PEP 440 in its canonical form (`1.2.3`, `1.2.3rc1`, `1.2.3.dev0`), for `package.json` and `VERSION.txt` semver 2.0.0 (`1.2.3`, `1.2.3-rc.1`, `1.2.3-dev0`). Anything else, a typo such as `minr` or an option such as `-x`, is refused with the usage, and nothing is changed. `git bump --help` does not reach the script: git turns it into `git help bump`, which looks for a manual page and finds none, so use `git bump -h` (or `git-bump --help`).
 
 **Finalizing a dev cycle.** When `develop` carries a dev version (the open-cycle placeholder — e.g. `0.1.6.dev0`, opened after `v0.1.5`; see `git back-merge`, or `git dev-release --open` before a repo's switch), `git bump` drops the `.devN` and finalizes. A `<kind>` re-points off the **last release tag**:
 

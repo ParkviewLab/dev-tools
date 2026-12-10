@@ -13,6 +13,17 @@
 #   git bump major     # 0.2.0 -> 1.0.0
 #   git bump release   # finalize a dev cycle: 0.2.0.dev1 -> 0.2.0
 #   git bump 0.1.7     # explicit version
+#   git bump -h        # print the usage and change nothing
+#
+# The argument is checked before the version is read or anything is written: it
+# must be a bump kind or an exact version in the form the source of truth takes, as
+# the handbook's releases.md sets them: for pyproject.toml PEP 440, in its canonical
+# form (that of PEP 440's is_canonical, so that the commit message and the tag name
+# the version as written); for package.json and VERSION.txt semver 2.0.0. Anything
+# else, a typo such as `minr` or an option such as -x, is refused with the usage,
+# and nothing is changed. `git bump --help` does not reach this script: git turns
+# it into `git help bump`, which looks for a manual page; run `git bump -h` or
+# `git-bump --help` instead.
 #
 # From a dev version (e.g. 0.1.6.dev0, the open-cycle placeholder opened after
 # v0.1.5), <kind> re-points off the last release tag and finalizes: patch -> 0.1.6,
@@ -28,12 +39,59 @@ while [[ -L "$_src" ]]; do
 done
 source "$(cd -P "$(dirname "$_src")" && pwd)/_sot.sh"
 
+usage() {
+  cat <<'EOF'
+usage: git bump <major|minor|patch|release|<exact-version>>
+
+Bumps the version in the source of truth (pyproject.toml, package.json or
+VERSION.txt, auto-detected), stages it with its lockfile, and commits
+"release v<new>". It does not tag: that is git release's job.
+
+  major, minor, patch   increment that part; from a dev version, re-point off the
+                        last release tag and finalize
+  release               finalize a dev cycle: drop the dev marker
+  <exact-version>       set this version; it must be in the form the source of
+                        truth takes:
+                          pyproject.toml            PEP 440, canonical form
+                                                    (1.2.3, 1.2.3rc1, 1.2.3.dev0)
+                          package.json, VERSION.txt semver 2.0.0
+                                                    (1.2.3, 1.2.3-rc.1, 1.2.3-dev0)
+  -h, --help            print this usage and change nothing
+EOF
+}
+
+# The version forms the handbook's releases.md allows for each source of truth, as
+# POSIX extended regular expressions (bash 3.2 has no \d and no (?:). PEP 440's is
+# that of its is_canonical; semver's is semver.org's for 2.0.0.
+PEP440_RE='^([1-9][0-9]*!)?(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*((a|b|rc)(0|[1-9][0-9]*))?(\.post(0|[1-9][0-9]*))?(\.dev(0|[1-9][0-9]*))?$'
+SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\+([0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*))?$'
+
+for arg in "$@"; do
+  case "$arg" in -h|--help) usage; exit 0 ;; esac
+done
+
 if [[ $# -ne 1 ]]; then
-  echo "usage: git bump <major|minor|patch|release|<exact-version>>" >&2
+  usage >&2
   exit 1
 fi
 
-sot_kind >/dev/null   # errors out if there's no source of truth
+kind="$(sot_kind)"   # errors out if there's no source of truth
+
+case "$1" in
+  major|minor|patch|release) ;;
+  *)
+    case "$kind" in
+      pyproject) file=pyproject.toml form="a PEP 440 version in its canonical form" re="$PEP440_RE" ;;
+      package)   file=package.json   form="a semver 2.0.0 version" re="$SEMVER_RE" ;;
+      *)         file=VERSION.txt    form="a semver 2.0.0 version" re="$SEMVER_RE" ;;
+    esac
+    if ! [[ "$1" =~ $re ]]; then
+      echo "git bump: '$1' is neither a bump kind (major, minor, patch, release) nor $form, as $file takes; nothing was changed" >&2
+      echo >&2
+      usage >&2
+      exit 1
+    fi ;;
+esac
 
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "git bump: working tree is dirty; commit or stash before bumping" >&2
