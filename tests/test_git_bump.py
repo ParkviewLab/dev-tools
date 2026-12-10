@@ -5,8 +5,9 @@
 -h and --help print the usage and change nothing, wherever they are run. Any other
 argument must be a bump kind or an exact version in the form the source of truth
 takes, as the handbook's releases.md sets them: PEP 440 in its canonical form for
-pyproject.toml, semver 2.0.0 for package.json and VERSION.txt. Anything else is
-refused before a file is touched, as `git bump -h` was not on 2026-12-09, when it
+pyproject.toml, semver 2.0.0 for package.json and VERSION.txt, and carry no dev
+marker, which the release gate refuses. Anything else is refused before a file is
+touched, as `git bump -h` was not on 2026-12-09, when it
 wrote "-h" into VERSION.txt and committed "release v-h".
 """
 
@@ -138,11 +139,28 @@ class ArgumentTest(BumpCase):
             with self.subTest(arg=arg):
                 self.assert_refused(wt, arg)
 
+    def test_a_dev_marker_is_refused_in_every_source_of_truth(self):
+        cases = {
+            "pyproject": ("1.1.0.dev0", "1.1.0rc1.dev2"),
+            "package": ("1.1.0-dev0", "1.1.0-dev", "1.1.0-dev.1"),
+            "version-txt": ("1.1.0-dev", "1.1.0-dev0"),
+        }
+        for kind, versions in cases.items():
+            wt = self.repo(kind)
+            for arg in versions:
+                with self.subTest(kind=kind, arg=arg):
+                    before = self.snapshot(wt)
+                    r = self.bump(wt, arg)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn(f"'{arg}' carries a dev marker", r.stderr)
+                    self.assertIn("nothing was changed", r.stderr)
+                    self.assertEqual(self.snapshot(wt), before)
+
     def test_a_valid_exact_version_is_written_and_committed(self):
         cases = {
-            "pyproject": ("0.1.7", "1.0.0rc1", "1.0.0.post1", "1.1.0.dev0", "2.0", "1!3.0.0"),
-            "package": ("0.1.7", "1.0.0-rc.1", "1.1.0-dev0", "1.2.0+build.5"),
-            "version-txt": ("0.1.7", "1.0.0-rc.1", "1.1.0-dev", "1.2.0"),
+            "pyproject": ("0.1.7", "1.0.0rc1", "1.0.0.post1", "1.1.0b2", "2.0", "1!3.0.0"),
+            "package": ("0.1.7", "1.0.0-rc.1", "1.1.0-alpha", "1.2.0+build.5"),
+            "version-txt": ("0.1.7", "1.0.0-rc.1", "1.1.0-1", "1.2.0"),
         }
         for kind, versions in cases.items():
             wt = self.repo(kind)
