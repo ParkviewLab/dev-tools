@@ -221,6 +221,24 @@ class ReleaseBranchTest(BumpCase):
                 self.assertEqual(self.sb.git(wt, "rev-parse", "HEAD^"), develop)
                 self.assertEqual(self.sb.git(wt, "tag", "--list"), "v0.1.5")
 
+    def test_a_version_already_released_is_refused(self):
+        # a branch cut before v0.1.6's back-merge does not reach its tag
+        for kind in VERSION_FILES:
+            with self.subTest(kind=kind):
+                self.setUp()
+                wt = self.released(kind)
+                g = lambda *a: self.sb.git(wt, *a)
+                g("switch", "-q", "main")
+                g("commit", "-q", "--allow-empty", "-m", "Release v0.1.6 (#7)")
+                g("tag", "v0.1.6")
+                g("switch", "-q", "-c", "release-v0.2.0", "develop")
+                before = self.snapshot(wt)
+                for arg in ("patch", "0.1.6"):
+                    r = self.bump(wt, arg)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("the tag v0.1.6 already exists", r.stderr)
+                    self.assertEqual(self.snapshot(wt), before)
+
     def test_a_hotfix_branch_cut_from_main_is_bumped(self):
         for kind in VERSION_FILES:
             with self.subTest(kind=kind):

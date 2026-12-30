@@ -12,7 +12,8 @@
 # It commits on whatever branch is checked out: in a release, the release branch
 # release-vX.Y.Z, cut from develop, or from main for a hotfix. Fetch the tags
 # first (git fetch --tags origin): they are made on GitHub, and from a dev version
-# <kind> computes from the last release tag this clone holds.
+# <kind> computes from the last release tag reachable from HEAD. A version whose
+# tag v<new> this clone holds is already released, and is refused.
 #
 #   git bump patch     # 0.1.5 -> 0.1.6
 #   git bump minor     # 0.1.6 -> 0.2.0
@@ -120,6 +121,12 @@ new="$(sot_compute_next "$old" "$1")"
 
 if [[ "$old" == "$new" ]]; then
   echo "git bump: version did not change ($old)" >&2
+  exit 1
+fi
+
+# a branch cut before the last release's back-merge can compute that release again
+if git rev-parse -q --verify "refs/tags/v$new" >/dev/null; then
+  echo "git bump: the tag v$new already exists, so $new is released; nothing was changed (a branch cut before that release's back-merge does not reach its tag: merge develop, or name a later version)" >&2
   exit 1
 fi
 
