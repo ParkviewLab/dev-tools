@@ -68,8 +68,8 @@ def exception(version: str) -> str:
     git back-merge names it: the owner ruled on 2026-09-26 that a refusal states its full
     repair. version is main's release version, to which the version lines are resolved."""
     return ("Nothing is pushed. Its back-merge is the exception, the direct back-merge (the handbook's"
-            " releases.md, \"The release's last step: the back-merge pull request\"): in the develop"
-            " worktree, bring main and develop up to date and run git merge --no-ff main;"
+            " releases.md, \"The release's last step: the back-merge pull request\"), made by the owner:"
+            " in the develop worktree, bring main and develop up to date and run git merge --no-ff main;"
             f" resolve the version lines to main's release version, {version}, and every other conflict by"
             " hand; commit the merge; then, in a code repository, run git dev-release --open --direct, which"
             " writes the next placeholder and pushes both commits in one push, or, in a VERSION.txt repository,"
@@ -1129,7 +1129,7 @@ class PickedReleases(BackMergeCase):
         self.assertRefused(result, "Repair it (the version-line repair; the handbook's releases.md, \"The"
                                    " release's last step: the back-merge pull request\"): one reviewed commit"
                                    f" restoring develop's version lines (the version file and its lockfile) to {version},"
-                                   " pushed to develop directly (with enforce_admins switched off and on again where"
+                                   " pushed to develop directly by the owner (with enforce_admins switched off and on again where"
                                    " administrators are bound); then run git back-merge again.")
         self.assertNotIn("the direct back-merge", result.stderr)
         self.assertEqual(self.origin("branch", "--list", "back-merge-*"), "")

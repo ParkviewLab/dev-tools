@@ -427,13 +427,13 @@ release_source() {  # $1 = the tag's commit, $2 = develop's tip; prints the deve
 }
 SOURCE=""
 repair_6a() {  # $1 = what was found, $2 = the version to restore; refuses with the version-line repair
-  die "$1. Repair it (the version-line repair; the handbook's releases.md, \"The release's last step: the back-merge pull request\"): one reviewed commit restoring develop's version lines (the version file and its lockfile) to $2, pushed to develop directly (with enforce_admins switched off and on again where administrators are bound); then run git back-merge again."
+  die "$1. Repair it (the version-line repair; the handbook's releases.md, \"The release's last step: the back-merge pull request\"): one reviewed commit restoring develop's version lines (the version file and its lockfile) to $2, pushed to develop directly by the owner (with enforce_admins switched off and on again where administrators are bound); then run git back-merge again."
 }
 # The exception, the direct back-merge (the handbook's releases.md, "The release's
 # last step: the back-merge pull request"), with its procedure: one text wherever a
 # refusal names it, since a refusal states its full repair (ruled on 2026-09-26).
 refuse_exception() {  # $1 = what was found; refuses with the exception and its procedure
-  die "$1. Nothing is pushed. Its back-merge is the exception, the direct back-merge (the handbook's releases.md, \"The release's last step: the back-merge pull request\"): in the develop worktree, bring main and develop up to date and run git merge --no-ff main; resolve the version lines to main's release version, $V_MAIN, and every other conflict by hand; commit the merge; then, in a code repository, run git dev-release --open --direct, which writes the next placeholder and pushes both commits in one push, or, in a VERSION.txt repository, push develop. Where administrators are bound, switch enforce_admins off before that push and on again after it."
+  die "$1. Nothing is pushed. Its back-merge is the exception, the direct back-merge (the handbook's releases.md, \"The release's last step: the back-merge pull request\"), made by the owner: in the develop worktree, bring main and develop up to date and run git merge --no-ff main; resolve the version lines to main's release version, $V_MAIN, and every other conflict by hand; commit the merge; then, in a code repository, run git dev-release --open --direct, which writes the next placeholder and pushes both commits in one push, or, in a VERSION.txt repository, push develop. Where administrators are bound, switch enforce_admins off before that push and on again after it."
 }
 refuse_version_conflict() {  # 7.
   local v_cut v_dev bases rc n

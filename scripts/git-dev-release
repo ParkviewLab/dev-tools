@@ -160,7 +160,7 @@ if [[ "$allowed" == true && "$OPEN" == 1 && "$DIRECT" == 1 ]]; then
   echo "$slug allows merge commits; --direct opens the cycle by a direct push, after the direct back-merge of the exception (the handbook's releases.md, \"The release's last step: the back-merge pull request\")"
 elif [[ "$allowed" == true ]]; then
   if [[ "$OPEN" == 1 ]]; then
-    echo "git dev-release: $slug allows merge commits, so develop takes no direct push: the open cycle arrives as the second commit of the back-merge pull request. After a release, run git back-merge. Where its back-merge is the exception (the handbook's releases.md, \"The release's last step: the back-merge pull request\"), the direct back-merge with administrators unbound for its one push, open the cycle after its merge with git dev-release --open --direct." >&2
+    echo "git dev-release: $slug allows merge commits, so develop takes no direct push: the open cycle arrives as the second commit of the back-merge pull request. After a release, run git back-merge. Where its back-merge is the exception (the handbook's releases.md, \"The release's last step: the back-merge pull request\"), the direct back-merge made by the owner with administrators unbound for its one push, open the cycle after its merge with git dev-release --open --direct." >&2
   else
     echo "git dev-release: $slug allows merge commits, so develop takes no direct push, and its dev-release.yml on origin/develop declares no kind input: re-assemble it from the dev-release parts of the handbook's ci.md, \"dev-release.yml: on-demand dev build\", and run git dev-release again." >&2
   fi
@@ -242,7 +242,7 @@ if [[ "$SWITCHED_DIRECT" == 1 ]]; then
     printf '%s\n' "$out" >&2
     case "$out" in
       *"Protected branch update failed"*)
-        echo "git dev-release: GitHub refused the push: develop's protection binds administrators. As the exception prescribes, switch enforce_admins off for the one push, push develop (git push origin develop), which carries the commits made here, and switch enforce_admins on again." >&2 ;;
+        echo "git dev-release: GitHub refused the push: develop's protection binds administrators. As the exception prescribes, by the owner: switch enforce_admins off for the one push, push develop (git push origin develop), which carries the commits made here, and switch enforce_admins on again." >&2 ;;
       *)
         echo "git dev-release: the push of develop failed; the commits made here stay on the local develop" >&2 ;;
     esac
