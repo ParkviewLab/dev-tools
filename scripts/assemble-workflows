@@ -20,13 +20,21 @@ target. For the documents target the release job is the target's own part.
 Dev parts exist for docker, pypi (as testpypi) and installers; npm has none,
 since dev builds are for local testing.
 
+`site = true` adds the part `release/site.yml`, the job that tells the web site
+of the release, as the last job, after the one that creates the GitHub Release,
+with any targets, documents included. It is not a target: the final job does not
+need it, and it has no dev part. `tag-on-merge.yml`, the workflow that makes the
+tag, is a whole file of the handbook's, copied as it is and not assembled or
+checked here.
+
 What the repository publishes, and where it differs from the parts, is declared
 in `.github/workflows/.assembly.toml`. A repository without that file has its
-targets read from the jobs its `release.yml` already carries, and declares no
-slot, so the check can be run anywhere without preparing the repository first:
+targets, and whether it has the site job, read from the jobs its `release.yml`
+already carries, and declares no slot, so the check can be run anywhere without preparing the repository first:
 
     targets = ["docker", "pypi"]   # the release targets, in any order
     dev = true                     # dev builds; false when absent
+    site = true                    # the site job, last; false when absent
     header = "# SPDX-FileCopyrightText: 2026 …\\n\\n"   # placed above the head
     [[slots]]                      # each documented difference from a part
     job = "docker"                 # as the check prints it; "the head" for the
@@ -46,7 +54,8 @@ preflight to judge by that rule, and the assembly keeps the repository's own pin
 in each job rather than writing the part's.
 
 With `--check` nothing is written: the script compares each workflow with the
-assembly and reports every difference, naming the job it falls in. The blank
+assembly and reports every difference, naming the job it falls in, and a site job
+the workflow lacks, which no other job's slot excuses. The blank
 and comment lines that introduce a job count as part of it, so the comment
 documenting a slot falls in the job it documents. A job with a declared slot
 is reported as declared rather than as drift, so that CI and the convention
@@ -72,6 +81,7 @@ FINAL_JOB = {"documents": "documents", "default": "changelog"}  # part files, no
 # The names the job that creates the GitHub Release has had: an older handbook's part,
 # and a workflow assembled from it, call it `changelog`.
 FINAL_NAMES = {"release", "changelog"}
+SITE = "site"  # the job after the final one, and its part's name
 JOB_RE = re.compile(r"^  ([a-z][a-z0-9_-]*):$", re.M)
 HEAD = "the head"
 WORKFLOW_SCOPES = {"release", "dev-release", "both"}
@@ -99,7 +109,7 @@ def infer_declaration(repo: Path) -> dict:
     targets = [job for job in jobs if job in RELEASE_ORDER]
     # documents only when nothing else is there: a repository whose own jobs build what it
     # publishes ends in a `release` job too, and must not be read as documents
-    if "release" in jobs and set(jobs) <= {"gate", "release"}:
+    if "release" in jobs and set(jobs) <= {"gate", "release", SITE}:
         targets = ["documents"]
     if not targets:
         raise Error(f"{release} names no target job; declare the targets in .assembly.toml")
@@ -107,6 +117,7 @@ def infer_declaration(repo: Path) -> dict:
     return {
         "targets": targets,
         "dev": (repo / ".github/workflows/dev-release.yml").exists(),
+        "site": SITE in jobs,
         "header": header,
         "inferred": True,
     }
@@ -150,6 +161,8 @@ def read_declaration(repo: Path) -> dict:
         raise Error(f"{path}: the documents target stands alone")
     if not isinstance(data.get("dev", False), bool):
         raise Error(f"{path}: `dev` must be true or false")
+    if not isinstance(data.get("site", False), bool):
+        raise Error(f"{path}: `site` must be true or false")
     if not isinstance(data.get("header", ""), str):
         raise Error(f"{path}: `header` must be a string")
     if data.get("dev") and not [t for t in targets if t in DEV_PARTS]:
@@ -191,7 +204,7 @@ def strip_installers_step(text: str) -> str:
     return result
 
 
-def assemble_release(handbook: Path, targets: list[str], header: str) -> str:
+def assemble_release(handbook: Path, targets: list[str], header: str, site: bool = False) -> str:
     ordered = [t for t in RELEASE_ORDER if t in targets]
     documents = targets == ["documents"]
     text = part(handbook, "release", "head") + part(handbook, "release", "gate")
@@ -206,6 +219,8 @@ def assemble_release(handbook: Path, targets: list[str], header: str) -> str:
         if "installers" not in ordered:
             final = strip_installers_step(final)
     text += final
+    if site:
+        text += part(handbook, "release", SITE)
     return header + text if header else text
 
 
@@ -378,6 +393,11 @@ def check(path: Path, wanted: str, slots: set[str]) -> int:
         undeclared += 1
         print(f"{name}: {job}: differs from its part, not declared")
         print("".join(f"    {line}" for line in hunk.splitlines(True)))
+    # A site job that is not there leaves its difference in the job before it,
+    # whose slot would excuse it.
+    if SITE in environments(wanted) and SITE not in environments(current) and not covered(SITE, slots):
+        undeclared += 1
+        print(f"{name}: {SITE}: missing; the assembly adds it as the last job")
     # A slot excuses a job's steps, not where the job runs: the environment is what
     # hands it the secrets, or the identity a registry trusts.
     have = environments(current)
@@ -404,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         targets = list(data["targets"])
         header = data.get("header", "")
         slots = data.get("slots") or {"release": set(), "dev-release": set()}
-        release = assemble_release(handbook, targets, header)
+        release = assemble_release(handbook, targets, header, data.get("site", False))
         dev = assemble_dev(handbook, targets, header) if data.get("dev") else None
     except Error as error:
         print(f"error: {error}", file=sys.stderr)
@@ -414,7 +434,8 @@ def main(argv: list[str] | None = None) -> int:
     stale = workflows / "dev-release.yml"
     status = 0
     if data.get("inferred"):
-        print(f"no .assembly.toml: the targets are read from the workflow ({', '.join(targets)}), and no slot is declared")
+        with_site = ", with the site job" if data.get("site") else ""
+        print(f"no .assembly.toml: the targets are read from the workflow ({', '.join(targets)}){with_site}, and no slot is declared")
     if args.check:
         status |= check(workflows / "release.yml", release, slots["release"])
         if dev is not None:

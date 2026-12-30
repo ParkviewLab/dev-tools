@@ -441,6 +441,87 @@ class EnvironmentTests(Base):
         self.assertIn("release.yml: installers: keep `environment: release` when restoring the slot", output)
 
 
+SITE_PART = (
+    "\n  # Tell the web site of the release.\n"
+    "  site:\n    needs: release\n    environment: release\n    steps:\n      - run: site\n"
+)
+
+
+class SiteTests(Base):
+    """The site job, last, after the job that creates the Release."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        parts = self.hb / "templates/.github/workflows/release"
+        (parts / "changelog.yml").write_text(NEW_FINAL)
+        (parts / "site.yml").write_text(SITE_PART)
+
+    def undeclare(self) -> None:
+        (self.repo / ".github/workflows/.assembly.toml").unlink()
+
+    def test_the_site_job_comes_last_after_release(self) -> None:
+        status, output = self.assemble('targets = ["docker", "installers"]\nsite = true\n')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "installers", "release", "site"])
+        self.assertIn("needs: [gate, docker, installers]", self.release())
+        self.assertTrue(self.release().endswith(SITE_PART))
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+
+    def test_the_documents_target_takes_the_site_job_too(self) -> None:
+        self.assemble('targets = ["documents"]\nsite = true\n')
+        self.assertEqual(self.jobs(self.release()), ["gate", "release", "site"])
+        self.assertEqual(self.check()[0], 0)
+
+    def test_without_the_key_there_is_no_site_job(self) -> None:
+        self.assemble('targets = ["docker"]\n')
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "release"])
+
+    def test_the_site_job_is_read_from_the_workflow(self) -> None:
+        for targets, named in (("docker", "(docker)"), ("documents", "(documents)")):
+            with self.subTest(targets):
+                self.assemble(f'targets = ["{targets}"]\nsite = true\n')
+                self.undeclare()
+                status, output = self.check()
+                self.assertEqual(status, 0, output)
+                self.assertIn(f"{named}, with the site job", output)
+
+    def test_a_missing_site_job_is_reported_under_a_release_slot_too(self) -> None:
+        for slot in ("", '[[slots]]\njob = "release"\nreason = "x"\n'):
+            with self.subTest(slot=slot):
+                self.assemble('targets = ["docker"]\nsite = true\n' + slot)
+                self.tamper("release.yml", SITE_PART, "")
+                status, output = self.check()
+                self.assertEqual(status, 1, output)
+                self.assertIn("release.yml: site: missing", output)
+
+    def test_a_site_job_the_declaration_does_not_name_is_drift(self) -> None:
+        self.assemble('targets = ["docker"]\nsite = true\n')
+        self.declare('targets = ["docker"]\n')
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("not declared", output)
+
+    def test_a_slot_on_the_site_job_keeps_its_environment(self) -> None:
+        self.assemble('targets = ["docker"]\nsite = true\n[[slots]]\njob = "site"\nreason = "x"\n')
+        self.tamper("release.yml", "    environment: release\n    steps:\n      - run: site\n",
+                    "    steps:\n      - run: site --other\n")
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("site: `environment:` is absent, the part's is release", output)
+
+    def test_a_handbook_without_the_part_is_an_error(self) -> None:
+        (self.hb / "templates/.github/workflows/release/site.yml").unlink()
+        status, output = self.assemble('targets = ["docker"]\nsite = true\n')
+        self.assertEqual(status, 2, output)
+        self.assertIn("site.yml is missing", output)
+
+    def test_site_must_be_a_boolean(self) -> None:
+        status, output = self.assemble('targets = ["docker"]\nsite = "yes"\n')
+        self.assertEqual(status, 2, output)
+        self.assertIn("`site` must be true or false", output)
+
+
 class DeclarationErrorTests(Base):
     def assert_declaration_error(self, declaration: str, message: str) -> None:
         status, output = self.assemble(declaration)
