@@ -1230,6 +1230,10 @@ def project_meta(git: Git, rev: str, fallback_name: str) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 
 
+# A line that closes a changelog without belonging to its last section.
+FOOTER_RE = re.compile(r"^(?:\[[^\]\n]+\]:[ \t]*\S.*|<!--(?:(?!-->).)*-->)[ \t]*$")
+
+
 def section_heading(tag: str) -> re.Pattern[str]:
     return re.compile(rf"^## \[?{re.escape(tag)}\]?(\s|$)")
 
@@ -1260,9 +1264,23 @@ def assemble(tag: str, date: str, paragraph: str, listing: str) -> str:
     return f"## [{tag}] - {date}\n\n### Highlights\n\n{paragraph.strip()}\n\n{listing}\n"
 
 
+def before_footer(text: str) -> int:
+    """Where the last section of a changelog ends: what closes the file and belongs
+    to no section, link reference definitions and one-line HTML comments, begins there."""
+    lines = text.splitlines(True)
+    while lines and (not lines[-1].strip() or FOOTER_RE.match(lines[-1].rstrip("\r\n"))):
+        lines.pop()
+    return len("".join(lines))
+
+
 def put_section(path: Path, tag: str, section: str) -> str:
     """Put the tag's section into the changelog, replacing one already there for the tag
-    and leaving every other byte of the file as it was. Returns what it did."""
+    and leaving every other byte of the file as it was. Returns what it did.
+
+    A section runs to the next `## ` heading. The last section in a file runs to its
+    end, less the link reference definitions and one-line HTML comments there, which
+    are kept. Any other text below it cannot be told apart from the section and is
+    replaced with it."""
     try:
         text = path.read_bytes().decode("utf-8") if path.exists() else CHANGELOG_SKELETON
     except (OSError, UnicodeDecodeError) as e:
@@ -1274,7 +1292,7 @@ def put_section(path: Path, tag: str, section: str) -> str:
         done = "added"
     else:
         following = re.compile(r"^## ", re.MULTILINE).search(text, old.start() + 1)
-        end = following.start() if following else len(text)
+        end = following.start() if following else before_footer(text)
         replaced = text[old.start() : end]
         blank_lines = replaced[len(replaced.rstrip("\r\n")) :]  # what separates it from the next one
         out = text[: old.start()] + section.rstrip("\n").replace("\n", newline) + blank_lines + text[end:]

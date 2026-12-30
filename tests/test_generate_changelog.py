@@ -1848,6 +1848,22 @@ class PrepareTests(Fixture):
         self.assertEqual(self.changelog(), first.replace(old, new))
         self.assertEqual(self.changelog().count("## [v0.2.0]"), 1)
 
+    def test_link_references_below_the_last_section_are_kept(self) -> None:
+        footer = (
+            "\n<!-- links -->\n[Unreleased]: https://example.org/compare/v0.1.0...HEAD\n"
+            "[v0.1.0]: https://example.org/releases/v0.1.0\n"
+        )
+        path = self.repo.path / "CHANGELOG.md"
+        for newline in ("\n", "\r\n"):
+            text = ("# Changelog\n\n## [Unreleased]\n\n## [v0.2.0] - 2026-01-02\n\n- stale\n" + footer)
+            path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+            code, out, err = self.write()
+            self.assertEqual(code, 0, err)
+            self.assertIn("replaced the section for v0.2.0", out)
+            expected = ("# Changelog\n\n## [Unreleased]\n\n"
+                        + self.section("### Features\n\n- Greet by name (#1)") + footer)
+            self.assertEqual(self.changelog(), expected.replace("\n", newline))
+
     def test_crlf_line_endings_are_kept(self) -> None:
         crlf = self.OLD.replace("\n", "\r\n")
         (self.repo.path / "CHANGELOG.md").write_bytes(crlf.encode("utf-8"))
