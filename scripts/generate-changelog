@@ -12,6 +12,7 @@
 
 Usage:
     generate-changelog [--mode generate|insert|both] [--tag vX.Y.Z] [--repo DIR] [--reuse-committed]
+    generate-changelog --mode=prepare --tag vX.Y.Z [--highlights FILE] [--repo DIR]
 
 One script for every ParkviewLab release workflow, run from a checkout of
 dev-tools at a pinned release. It reports on the repository at --repo (default:
@@ -31,11 +32,31 @@ Modes
             already holds a section for the tag, it does nothing and says so, so
             a re-run after a partial failure never adds a second section.
   both      generate, then insert (the default).
+  prepare   Write the section of a release that is not made yet, before its
+            promotion; described below.
 
 The tag comes from --tag, else from GITHUB_REF on a tag push; with neither,
 the script refuses in every mode and exits with status 2. --tag serves every
 run outside a tag push: a local run, a dry run, and the repair of a failed
-release.
+release. prepare takes the tag from --tag alone.
+
+prepare
+-------
+For a repository whose changelog is written on develop before the release. --tag
+names the release to come: the tag must not exist, and must be greater than the
+highest vX.Y.Z tag. The list is built by the rules below over the range that ends
+at HEAD in place of the tag, so fetch the branches and tags first. No model call
+is made and the anthropic SDK is not imported: whoever prepares the release
+writes the Highlights paragraph.
+
+Without --highlights the section's list is printed to standard output, and
+nothing is written. With --highlights FILE the complete section, carrying that
+paragraph and dated today (UTC), is put into CHANGELOG.md below
+"## [Unreleased]", the file being created when it is absent. A section already
+there for the same tag is replaced, and the rest of the file is left as it is, so
+the command can be run again when something else merges. An empty paragraph is
+refused, as is one holding a "## " heading. The range, the pull requests left
+out and the warnings go to standard error; no job summary is written.
 
 With --reuse-committed, which the release workflow passes, generate first looks
 in CHANGELOG.md on origin/main: when a section for the tag is already there, it
@@ -47,11 +68,11 @@ section is always built afresh.
 
 The section
 -----------
-    ## [vX.Y.Z] - YYYY-MM-DD      (the tagged commit's date)
+    ## [vX.Y.Z] - YYYY-MM-DD      (the tagged commit's date; in prepare, today's, UTC)
 
     ### Highlights
 
-    <a paragraph written by the model>
+    <a paragraph written by the model; in prepare, the one in --highlights>
 
     <the list>
 
@@ -60,7 +81,8 @@ D18) are marked in the comments below:
 
   R1  The range is git rev-list <previous>..<tag>, where the previous tag is the
       highest vX.Y.Z tag below this one by its three numbers (D1); a first
-      release's range is the whole history, git rev-list <tag> (D2).
+      release's range is the whole history, git rev-list <tag> (D2). prepare
+      reads HEAD where the others read <tag>.
   R2  A commit belongs to pull request #N when it is (a) a squash commit made by
       GitHub: committer noreply@github.com, one parent, a first line ending in
       (#N), the last such suffix counting (D4); (b) a merge made by GitHub whose
@@ -160,7 +182,10 @@ Exit codes:
      another tag's section
   2  bad arguments: a command line the parser rejects, no tag, a tag that is
      not vX.Y.Z, generate with a tag that does not exist, --repo not the root
-     of a git checkout, and insert with no release-body.md
+     of a git checkout, insert with no release-body.md, prepare with a tag that
+     exists or is not greater than the highest release tag, and a --highlights
+     file that is unreadable, empty or holds a "## " heading, or is given to
+     another mode
 """
 
 from __future__ import annotations
@@ -175,6 +200,7 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 PROG = "generate-changelog"
@@ -824,10 +850,11 @@ class Result:
     carriers: list[LeftOut]
     shipped: list[LeftOut]
     warnings: list[str]
+    end: str  # the name of the range's last revision: the tag, or HEAD in prepare
 
     @property
     def range_text(self) -> str:
-        return f"{self.prev}..{self.tag}" if self.prev else f"{self.tag} (the whole history)"
+        return f"{self.prev}..{self.end}" if self.prev else f"{self.end} (the whole history)"
 
     @property
     def listed(self) -> list[PullEntry]:
@@ -863,13 +890,16 @@ def strip_suffix(subject: str) -> str:
     return PR_SUFFIX.sub("", subject).rstrip()
 
 
-def build_list(git: Git, prs: dict[int, PullRequest], tag: str) -> Result:
+def build_list(git: Git, prs: dict[int, PullRequest], tag: str, end: str | None = None) -> Result:
+    """The list of the release named tag, over the range that ends at end: the tag itself
+    unless the release is not made yet, when the tag does not exist to be read."""
+    end = end or f"refs/tags/{tag}"
     history = History(git, prs)
     prev = previous_tag(git, tag)
     warnings: list[str] = []
 
     # R1
-    spec = [f"refs/tags/{prev}..refs/tags/{tag}"] if prev else [f"refs/tags/{tag}"]
+    spec = [f"refs/tags/{prev}..{end}"] if prev else [end]
     rng = git.out("rev-list", "--topo-order", "--reverse", *spec).split()
     in_range = set(rng)
 
@@ -1049,6 +1079,7 @@ def build_list(git: Git, prs: dict[int, PullRequest], tag: str) -> Result:
         carriers=sorted(carriers.values(), key=lambda x: x.number),
         shipped=shipped,
         warnings=warnings,
+        end=end.removeprefix("refs/tags/"),
     )
 
 
@@ -1173,15 +1204,15 @@ def highlights(prompt: str, warnings: list[str]) -> tuple[str, str]:
     return text, str(getattr(response, "model", None) or HIGHLIGHTS_MODEL)
 
 
-def project_meta(git: Git, tag: str, fallback_name: str) -> tuple[str, str]:
-    """The project's name and description from its manifest at the tag, else the repository's name."""
+def project_meta(git: Git, rev: str, fallback_name: str) -> tuple[str, str]:
+    """The project's name and description from its manifest at the revision, else the repository's name."""
     readers = (
         ("pyproject.toml", lambda t: tomllib.loads(t).get("project")),
         ("package.json", lambda t: json.loads(t)),
         ("Cargo.toml", lambda t: tomllib.loads(t).get("package")),
     )
     for path, read in readers:
-        text = git.blob(f"refs/tags/{tag}", path)
+        text = git.blob(rev, path)
         if text is None:
             continue
         try:
@@ -1227,6 +1258,29 @@ def insert_section(text: str, section: str) -> str:
 
 def assemble(tag: str, date: str, paragraph: str, listing: str) -> str:
     return f"## [{tag}] - {date}\n\n### Highlights\n\n{paragraph.strip()}\n\n{listing}\n"
+
+
+def put_section(path: Path, tag: str, section: str) -> str:
+    """Put the tag's section into the changelog, replacing one already there for the tag
+    and leaving every other byte of the file as it was. Returns what it did."""
+    try:
+        text = path.read_bytes().decode("utf-8") if path.exists() else CHANGELOG_SKELETON
+    except (OSError, UnicodeDecodeError) as e:
+        raise ChangelogError(f"{path.name} cannot be read: {e}") from None
+    newline = "\r\n" if "\r\n" in text else "\n"
+    old = re.search(section_heading(tag).pattern, text, flags=re.MULTILINE)
+    if old is None:
+        out = insert_section(text.replace("\r\n", "\n"), section).replace("\n", newline)
+        done = "added"
+    else:
+        following = re.compile(r"^## ", re.MULTILINE).search(text, old.start() + 1)
+        end = following.start() if following else len(text)
+        replaced = text[old.start() : end]
+        blank_lines = replaced[len(replaced.rstrip("\r\n")) :]  # what separates it from the next one
+        out = text[: old.start()] + section.rstrip("\n").replace("\n", newline) + blank_lines + text[end:]
+        done = "replaced"
+    path.write_bytes(out.encode("utf-8"))
+    return done
 
 
 def own_version() -> str:
@@ -1361,7 +1415,7 @@ def generate(repo: Repository, tag: str, reuse_committed: bool) -> None:
             return
     prs = read_pull_requests(repo)
     result = build_list(git, prs, tag)
-    name, description = project_meta(git, tag, repo.name)
+    name, description = project_meta(git, f"refs/tags/{tag}", repo.name)
     changes = highlights_input(highlight_entries(result, prs))
     paragraph, written_by = highlights(highlights_prompt(name, description, tag, result.prev, changes), result.warnings)
     date = git.out("log", "-1", "--format=%cs", f"refs/tags/{tag}").strip()
@@ -1398,17 +1452,74 @@ def insert(repo: Repository, tag: str) -> None:
     print(f"insert: added the section for {m[1]} to {CHANGELOG}")
 
 
+def read_highlights(arg: str) -> str:
+    try:
+        paragraph = Path(arg).read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise UsageError(f"--highlights {arg} cannot be read: {e}") from None
+    if not paragraph:
+        raise UsageError(f"--highlights {arg} is empty")
+    if re.search(r"(?m)^## ", paragraph):
+        raise UsageError(f"--highlights {arg} holds a '## ' heading, which would end the section")
+    return paragraph
+
+
+def prepare(repo: Repository, tag: str, highlights_arg: str | None) -> None:
+    """The section of a release not yet made: its list, over the range that ends at HEAD."""
+    git = Git(repo.root)
+    released = [t for t in git.out("tag", "--list", "v*").split() if TAG_RE.match(t)]
+    if tag in released:
+        raise UsageError(f"the tag {tag} already exists: prepare writes the section of a release not yet made")
+    highest = max(released, key=version_key, default=None)
+    if highest and version_key(tag) <= version_key(highest):
+        raise UsageError(f"--tag {tag} is not greater than the highest release tag, {highest}")
+    paragraph = None if highlights_arg is None else read_highlights(highlights_arg)
+
+    result = build_list(git, read_pull_requests(repo), tag, end="HEAD")
+    print(
+        f"{PROG} {own_version()} (dev-tools), prepare {tag} for {repo.slug or repo.name}: range "
+        f"{result.range_text}, {result.commit_count} commits",
+        file=sys.stderr,
+    )
+    for left in [*result.carriers, *result.shipped]:
+        print(f"{PROG}: left out #{left.number}: {left.why}", file=sys.stderr)
+    for warning in result.warnings:
+        print(f"{PROG}: warning: {literal(warning)}", file=sys.stderr)
+    if paragraph is None:
+        print(result.render())
+        return
+
+    date = datetime.now(timezone.utc).date().isoformat()
+    path = repo.root / CHANGELOG
+    done = put_section(path, tag, assemble(tag, date, paragraph, result.render()))
+    print(f"prepare: {done} the section for {tag} in {CHANGELOG}")
+    # a section prepared under another number, before the bump kind changed, has no tag either
+    for other in re.findall(SECTION_HEAD_RE.pattern, path.read_text(encoding="utf-8"), flags=re.MULTILINE):
+        if other != tag and (highest is None or version_key(other) > version_key(highest)):
+            print(
+                f"{PROG}: warning: {CHANGELOG} also holds a section for {other}, which has no tag; "
+                "remove it by hand if it was prepared for this release",
+                file=sys.stderr,
+            )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog=PROG, description="Generate a release's changelog section from its history and its pull requests."
     )
     parser.add_argument(
         "--mode",
-        choices=("generate", "insert", "both"),
+        choices=("generate", "insert", "both", "prepare"),
         default="both",
-        help="generate writes release-body.md; insert adds it to CHANGELOG.md; both runs them in order",
+        help="generate writes release-body.md; insert adds it to CHANGELOG.md; both runs them in order; "
+        "prepare writes the section of a release not yet made",
     )
-    parser.add_argument("--tag", metavar="vX.Y.Z", help="the release (default: the tag of GITHUB_REF)")
+    parser.add_argument("--tag", metavar="vX.Y.Z", help="the release (default: the tag of GITHUB_REF; prepare needs it)")
+    parser.add_argument(
+        "--highlights",
+        metavar="FILE",
+        help="prepare: the Highlights paragraph; without it the list is printed and nothing is written",
+    )
     parser.add_argument("--repo", metavar="DIR", default=".", help="the repository's root (default: .)")
     parser.add_argument(
         "--reuse-committed",
@@ -1417,10 +1528,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        if args.highlights is not None and args.mode != "prepare":
+            raise UsageError("--highlights is for --mode=prepare")
+        if args.mode == "prepare":
+            if args.reuse_committed:
+                raise UsageError("--reuse-committed is for --mode=generate")
+            if args.tag is None:
+                raise UsageError("prepare needs --tag vX.Y.Z, the release to come")
         repo = resolve_repository(args.repo)
         tag = tag_from(args.tag)
         if tag is None:
             raise UsageError("no tag: pass --tag vX.Y.Z, or run on a tag push (GITHUB_REF=refs/tags/vX.Y.Z)")
+        if args.mode == "prepare":
+            prepare(repo, tag, args.highlights)
         if args.mode in ("generate", "both"):
             generate(repo, tag, args.reuse_committed)
         if args.mode in ("insert", "both"):

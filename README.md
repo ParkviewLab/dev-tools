@@ -207,28 +207,41 @@ Locally, `install.sh` links `build-pages-site` into `~/.local/bin` like the othe
 
 ## `generate-changelog` — a release's changelog section
 
-`generate-changelog` writes the changelog section of one release: a Highlights paragraph written by a model, and the list of what the release holds, built from the repository's history at the tag and its merged pull requests. A release workflow that runs it does so from a checkout of dev-tools pinned to a release, so that repository's notes follow the rule of the dev-tools release its workflow pins, and the rule changes only with a dev-tools release.
+`generate-changelog` writes the changelog section of one release: a Highlights paragraph written by a model, and the list of what the release holds, built from the repository's history at the tag and its merged pull requests. In a repository whose changelog is written on `develop` before the release, whoever prepares the release runs it with `--mode=prepare` and writes the paragraph, and no workflow runs it. A release workflow that runs it does so from a checkout of dev-tools pinned to a release, so that repository's notes follow the rule of the dev-tools release its workflow pins, and the rule changes only with a dev-tools release.
 
 ```bash
 generate-changelog [--mode generate|insert|both] [--tag vX.Y.Z] [--repo DIR] [--reuse-committed]
+generate-changelog --mode=prepare --tag vX.Y.Z [--highlights FILE] [--repo DIR]
 ```
 
-- `--mode`: `generate` writes the section to `release-body.md` at the repository root; `insert` puts `release-body.md` into `CHANGELOG.md` below `## [Unreleased]`, creating the file when it is absent, uses no network, and does nothing, saying so, when `CHANGELOG.md` already holds a section for the tag; `both`, the default, runs the two in order.
+- `--mode`: `generate` writes the section to `release-body.md` at the repository root; `insert` puts `release-body.md` into `CHANGELOG.md` below `## [Unreleased]`, creating the file when it is absent, uses no network, and does nothing, saying so, when `CHANGELOG.md` already holds a section for the tag; `both`, the default, runs the two in order; `prepare` writes the section of a release not yet made (below).
 - `--tag vX.Y.Z`: the release. On a tag push the workflow gives it through `GITHUB_REF`; `--tag` is for a local run, a dry run and the repair of a release whose changelog job failed. The script accepts any existing `vX.Y.Z` tag, an earlier release's included; as ruled, notes already published stay as published, so a section generated for an earlier release, by a dry run for instance, is not used to change that release's published notes, in `CHANGELOG.md` or in its Release. Without a tag, the script refuses in every mode and exits with status 2.
 - `--repo DIR`: the repository, by default the current directory, which must be the root of its git checkout. The script never reads the checkout it lives in, so a dev-tools checkout inside the workspace is not read; the only thing it takes from there is its own version, which it prints. The repository's GitHub address is read from the `origin` remote, else from `GITHUB_REPOSITORY`.
 - `--reuse-committed`: what the release workflow passes. When `CHANGELOG.md` on `origin/main` already holds the tag's section, generate writes that section to `release-body.md` unchanged, reads nothing from GitHub and makes no model call, so a re-run of a failed job creates the Release from the committed text.
 
-The section reads `## [vX.Y.Z] - YYYY-MM-DD` (the tagged commit's date), then `### Highlights` and the paragraph, then the list. The exit status is 0 on success, the placeholder paragraph included, and when insert finds the tag's section already in `CHANGELOG.md` and writes nothing; 1 on a failure while running: git, the GitHub read, or a `release-body.md` that cannot be read, does not begin with a `## [vX.Y.Z]` heading, or holds another tag's section; 2 on bad arguments: a command line the parser rejects, no tag, a tag that is not `vX.Y.Z`, generate with a tag that does not exist, `--repo` not the root of a git checkout, and insert with no `release-body.md`.
+The section reads `## [vX.Y.Z] - YYYY-MM-DD` (the tagged commit's date), then `### Highlights` and the paragraph, then the list. The exit status is 0 on success, the placeholder paragraph included, and when insert finds the tag's section already in `CHANGELOG.md` and writes nothing; 1 on a failure while running: git, the GitHub read, or a `release-body.md` that cannot be read, does not begin with a `## [vX.Y.Z]` heading, or holds another tag's section; 2 on bad arguments: a command line the parser rejects, no tag, a tag that is not `vX.Y.Z`, generate with a tag that does not exist, `--repo` not the root of a git checkout, insert with no `release-body.md`, and the refusals of prepare (below).
+
+### `--mode=prepare`: the section of a release not yet made
+
+```bash
+git fetch --tags origin                                       # the list is built from every ref of the clone
+generate-changelog --mode=prepare --tag vX.Y.Z                # prints the list; writes nothing
+generate-changelog --mode=prepare --tag vX.Y.Z --highlights FILE   # puts the section into CHANGELOG.md
+```
+
+`--tag` names the release to come and is required (`GITHUB_REF` is not read): the tag must not exist and must be greater than the highest `vX.Y.Z` tag. The list is built by the same rules as every mode, over the range that ends at `HEAD` in place of the tag, so it is run on the branch that carries the changelog's own pull request into `develop`, or, for a hotfix, on `main` after the pick. It makes no model call and imports no SDK; whoever runs it reads the list and writes the Highlights paragraph. Without `--highlights` it prints the list to standard output and writes nothing. With `--highlights FILE` it puts the complete section, dated today (UTC), into `CHANGELOG.md` below `## [Unreleased]`, replacing a section already there for the same tag and leaving the rest of the file as it was, so it can be run again when something else merges before the changelog's pull request does. The range, the pull requests left out and the warnings go to standard error. It refuses, with status 2, a tag that exists or is not the highest, a `--highlights` file that is unreadable, empty or holds a `## ` heading, and `--highlights` with any other mode.
+
+A commit that changes only `CHANGELOG.md` is bookkeeping, but a merged pull request is listed by its title whatever it changes. So where the changelog's pull request has already merged and the section is prepared a second time, that pull request is in the range and the list names it. In the next release's list it does not appear, being reachable from this release's tag.
 
 ### What it needs, and where the rule is
 
 The rule that builds the list (the range, which commits are listed, left out or treated as bookkeeping, the titles, and the groups and their order), the Highlights input and when the placeholder takes the paragraph's place, and the report the script prints and appends to the job summary are specified in one place: the docstring at the head of [`scripts/generate-changelog`](scripts/generate-changelog).
 
-The script reads the repository's merged pull requests from GitHub through `gh`: with `GH_TOKEN` in a workflow, whose job then needs `pull-requests: read`, and with a person's own login locally. The Highlights call reads `ANTHROPIC_API_KEY`; without it the release still ships, with a placeholder paragraph.
+The script reads the repository's merged pull requests from GitHub through `gh`: with `GH_TOKEN` in a workflow, whose job then needs `pull-requests: read`, and with a person's own login locally. The Highlights call, which prepare does not make, reads `ANTHROPIC_API_KEY`; without it the release still ships, with a placeholder paragraph.
 
 ### In a repo's release workflow
 
-The changelog job checks the repository out with its whole history, checks dev-tools out into a subfolder at the commit of a pinned release, then runs the script twice: generate at the tag, and insert on a fresh `origin/main`.
+This applies to a repository whose release workflow writes the changelog after the tag, with a `changelog` job. The changelog job checks the repository out with its whole history, checks dev-tools out into a subfolder at the commit of a pinned release, then runs the script twice: generate at the tag, and insert on a fresh `origin/main`.
 
 ```yaml
 permissions:
@@ -265,7 +278,7 @@ The real-history check (`tests/acceptance/acceptance.py profiles`) runs the scri
 
 ## `assemble-workflows` — a repo's release workflows from the handbook's parts
 
-Writes a repository's `.github/workflows/release.yml`, and `dev-release.yml` where it has dev builds, from the handbook's parts, by the recipe in the handbook's [`ci.md`](https://github.com/ParkviewLab/handbook/blob/main/docs/ci.md). Needs Python 3.11 or later, for `tomllib`. It is the tool form of that recipe: the head, the gate, the job of each publish target in the order `docker`, `pypi`, `npm`, `installers`, then the job that creates the GitHub Release, with `TARGET_JOBS` replaced by the repo's target jobs and the installers download step kept only with the installers target.
+Writes a repository's `.github/workflows/release.yml`, and `dev-release.yml` where it has dev builds, from the handbook's parts, by the recipe in the handbook's [`ci.md`](https://github.com/ParkviewLab/handbook/blob/main/docs/ci.md). Needs Python 3.11 or later, for `tomllib`. It is the tool form of that recipe: the head, the gate, the job of each publish target in the order `docker`, `pypi`, `npm`, `installers`, then the job that creates the GitHub Release (the part `changelog.yml`, whose job is named `release`, or `changelog` in an older handbook), with `TARGET_JOBS` replaced by the repo's target jobs and the installers download step kept only with the installers target.
 
 ```sh
 assemble-workflows --handbook ~/dev/github/ParkviewLab/handbook/handbook-main          # write them
@@ -287,13 +300,13 @@ reason = "three images from one Dockerfile, one matrix leg each"
 workflow = "release"           # or "dev-release", or "both"; default "release"
 ```
 
-Dev parts exist for `docker`, `pypi` (as `testpypi`) and `installers`; `npm` has none, since dev builds are for local testing, so `dev = true` with no such target is a declaration error. The blank and comment lines that introduce a job count as part of it, so the comment documenting a slot falls in the job it documents; a difference in the lines above the first job is reported as `the head`, and a slot declares it as `job = "the head"`. Writing the workflows removes a `dev-release.yml` the declaration no longer calls for, so that a write is always followed by a passing check.
+Dev parts exist for `docker`, `pypi` (as `testpypi`) and `installers`; `npm` has none, since dev builds are for local testing, so `dev = true` with no such target is a declaration error. The blank and comment lines that introduce a job count as part of it, so the comment documenting a slot falls in the job it documents; a difference in the lines above the first job is reported as `the head`, and a slot declares it as `job = "the head"`. A slot for `release` covers a job named `changelog`, and the reverse. Writing the workflows removes a `dev-release.yml` the declaration no longer calls for, so that a write is always followed by a passing check.
 
-A repo with no such file has its targets read from the jobs its `release.yml` already carries and its header from that file's leading comment, and declares no slot, so the check runs anywhere without preparing the repo first.
+A repo with no such file has its targets read from the jobs its `release.yml` already carries (documents only where those are `gate` and `release` alone) and its header from that file's leading comment, and declares no slot, so the check runs anywhere without preparing the repo first.
 
 ### Tests
 
-`tests/test_assemble_workflows.py` builds a small handbook of parts and a repo in a temporary directory for each case: the target combinations in use and all four together in the recipe's order, the installers download step kept and dropped, the documents target's own final job, the header on both workflows, a stale dev workflow removed, an inferred declaration, the job a difference is attributed to (a leading comment belongs to the job it introduces), a declared slot passing the check and an undeclared difference failing it, a slot's scope over the two workflows, a dev-tools pin left to the pin rule by the check and kept by the assembly, and each declaration error. The parts the fixtures build are shaped like the handbook's own, leading blank line and comment block included, since the attribution depends on them. Standard-library `unittest`, no network.
+`tests/test_assemble_workflows.py` builds a small handbook of parts and a repo in a temporary directory for each case: the target combinations in use and all four together in the recipe's order, the installers download step kept and dropped, the documents target's own final job, the header on both workflows, a stale dev workflow removed, an inferred declaration, the job a difference is attributed to (a leading comment belongs to the job it introduces), a declared slot passing the check and an undeclared difference failing it, a slot's scope over the two workflows, a dev-tools pin left to the pin rule by the check and kept by the assembly, both names of the job that creates the Release, and each declaration error. The parts the fixtures build are shaped like the handbook's own, leading blank line and comment block included, since the attribution depends on them. Standard-library `unittest`, no network.
 
 ## Release flow (in brief)
 

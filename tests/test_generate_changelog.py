@@ -1768,6 +1768,181 @@ class CommandLineTests(Fixture):
         self.assertTrue(any("::warning::not a command" in ln for ln in lines[start + 2:end]))
 
 
+class PrepareTests(Fixture):
+    """--mode=prepare: the section of a release not yet made, written on develop."""
+
+    OLD = (
+        "# Changelog\n\nPreamble.\n\n## [Unreleased]\n\n## [v0.1.0] - 2026-01-01\n\n"
+        "### Highlights\n\nOld, with a trailing space. \n\n\n## [v0.0.9] - 2025-12-01\n\n- older\n"
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        r = self.repo
+        r.write("package.json", PACKAGE_JSON.format(version="0.1.0"))
+        r.write("CHANGELOG.md", self.OLD)
+        r.commit("chore: initial commit")
+        r.tag("v0.1.0")
+        r.checkout("develop", new=True)
+        self.squash(1, "feat: greet by name", {"a.py": "1\n"})
+        self.paragraph = self.tmp / "highlights.md"
+        self.paragraph.write_text("Greets by name.\n", encoding="utf-8")
+
+    def prepare(self, tag: str = "v0.2.0", *argv: str) -> tuple[int, str, str]:
+        return self.run_main("--mode=prepare", "--tag", tag, "--repo", str(self.repo.path), *argv)
+
+    def write(self, tag: str = "v0.2.0") -> tuple[int, str, str]:
+        return self.prepare(tag, "--highlights", str(self.paragraph))
+
+    def changelog(self) -> str:
+        return (self.repo.path / "CHANGELOG.md").read_bytes().decode("utf-8")
+
+    def section(self, listing: str, paragraph: str = "Greets by name.", tag: str = "v0.2.0") -> str:
+        today = gc.datetime.now(gc.timezone.utc).date().isoformat()
+        return f"## [{tag}] - {today}\n\n### Highlights\n\n{paragraph}\n\n{listing}\n"
+
+    def test_without_highlights_the_list_is_printed_and_nothing_is_written(self) -> None:
+        summary = self.tmp / "summary.md"
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        os.environ["ANTHROPIC_API_KEY"] = "test-value-not-a-key"
+        stub = StubAnthropic(answer("a paragraph"))
+        with mock.patch.dict(sys.modules, {"anthropic": stub.module()}):
+            code, out, err = self.prepare()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "### Features\n\n- Greet by name (#1)\n")
+        self.assertIn("range v0.1.0..HEAD, 1 commits", err)
+        self.assertEqual(self.changelog(), self.OLD)
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")
+        self.assertFalse(summary.exists())
+        self.assertEqual(stub.calls, [])
+        self.fetch.assert_called_once_with(SLUG)
+
+    def test_the_section_goes_below_unreleased_dated_today(self) -> None:
+        code, out, err = self.write()
+        self.assertEqual(code, 0, err)
+        self.assertIn("added the section for v0.2.0", out)
+        section = self.section("### Features\n\n- Greet by name (#1)")
+        self.assertEqual(self.changelog(), self.OLD.replace("## [Unreleased]\n\n", f"## [Unreleased]\n\n{section}\n"))
+        self.assertFalse((self.repo.path / "release-body.md").exists())
+        self.assertNotIn("warning", err)
+
+    def test_run_again_after_another_merge_it_replaces_its_section_and_nothing_else(self) -> None:
+        r = self.repo
+        r.checkout("doc-changelog", new=True)
+        self.assertEqual(self.write()[0], 0)
+        r.commit("docs(changelog): v0.2.0")
+        first = self.changelog()
+        r.checkout("develop")
+        self.squash(2, "fix: survive unicode names", {"b.py": "1\n"})
+        r.checkout("doc-changelog")
+        r.merge("develop", "Merge branch 'develop' into doc-changelog")
+        self.paragraph.write_text("Greets any name.", encoding="utf-8")
+        code, out, err = self.write()
+        self.assertEqual(code, 0, err)
+        self.assertIn("replaced the section for v0.2.0", out)
+        old = self.section("### Features\n\n- Greet by name (#1)")
+        new = self.section(
+            "### Features\n\n- Greet by name (#1)\n\n### Bug fixes\n\n- Survive unicode names (#2)",
+            "Greets any name.",
+        )
+        self.assertEqual(self.changelog(), first.replace(old, new))
+        self.assertEqual(self.changelog().count("## [v0.2.0]"), 1)
+
+    def test_crlf_line_endings_are_kept(self) -> None:
+        crlf = self.OLD.replace("\n", "\r\n")
+        (self.repo.path / "CHANGELOG.md").write_bytes(crlf.encode("utf-8"))
+        self.assertEqual(self.write()[0], 0)
+        first = self.changelog()
+        self.assertEqual(first.count("\n"), first.count("\r\n"))
+        self.assertTrue(first.endswith(crlf[crlf.index("## [v0.1.0]") :]))
+        self.assertEqual(self.write()[0], 0)
+        self.assertEqual(self.changelog(), first)
+
+    def test_an_absent_changelog_is_created(self) -> None:
+        (self.repo.path / "CHANGELOG.md").unlink()
+        self.assertEqual(self.write()[0], 0)
+        self.assertEqual(
+            self.changelog(), gc.CHANGELOG_SKELETON + "\n" + self.section("### Features\n\n- Greet by name (#1)")
+        )
+
+    def test_a_section_left_under_another_untagged_number_is_reported(self) -> None:
+        self.assertEqual(self.write("v0.1.1")[0], 0)
+        code, _, err = self.write("v0.2.0")
+        self.assertEqual(code, 0, err)
+        self.assertIn("also holds a section for v0.1.1, which has no tag", err)
+        self.assertNotIn("section for v0.0.9", err)
+
+    def test_an_existing_tag_and_a_lower_version_are_refused(self) -> None:
+        for tag, message in (("v0.1.0", "already exists"), ("v0.0.9", "is not greater than the highest release tag, v0.1.0")):
+            code, out, err = self.write(tag)
+            self.assertEqual((code, out), (2, ""), tag)
+            self.assertIn(message, err)
+        self.assertEqual(self.changelog(), self.OLD)
+
+    def test_an_unusable_highlights_file_is_refused(self) -> None:
+        for text, message in ((" \n\n", "is empty"), ("## A heading\n\nx\n", "holds a '## ' heading")):
+            self.paragraph.write_text(text, encoding="utf-8")
+            code, _, err = self.write()
+            self.assertEqual(code, 2, text)
+            self.assertIn(message, err)
+        code, _, err = self.prepare("v0.2.0", "--highlights", str(self.tmp / "absent"))
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be read", err)
+        self.assertEqual(self.changelog(), self.OLD)
+        self.fetch.assert_not_called()
+
+    def test_the_tag_comes_from_the_option_alone(self) -> None:
+        os.environ["GITHUB_REF"] = "refs/tags/v0.2.0"
+        code, _, err = self.run_main("--mode=prepare", "--repo", str(self.repo.path))
+        self.assertEqual(code, 2)
+        self.assertIn("prepare needs --tag", err)
+
+    def test_the_options_of_one_mode_are_refused_in_another(self) -> None:
+        code, _, err = self.run_main("--mode=generate", "--highlights", "x", "--tag", "v0.1.0")
+        self.assertEqual(code, 2)
+        self.assertIn("--highlights is for --mode=prepare", err)
+        code, _, err = self.prepare("v0.2.0", "--reuse-committed")
+        self.assertEqual(code, 2)
+        self.assertIn("--reuse-committed is for --mode=generate", err)
+
+    def test_a_first_release_is_the_whole_history(self) -> None:
+        self.repo.git("tag", "-d", "v0.1.0")
+        code, out, err = self.prepare("v0.1.0")
+        self.assertEqual(code, 0, err)
+        self.assertIn("range HEAD (the whole history)", err)
+        self.assertIn("- Greet by name (#1)", out)
+        self.assertIn("- chore: initial commit (", out)
+
+    def test_the_changelogs_own_pull_request_is_absent_from_the_next_release(self) -> None:
+        r = self.repo
+        r.checkout("doc-changelog-v0.2.0", new=True)
+        self.assertEqual(self.write()[0], 0)
+        r.commit("docs(changelog): v0.2.0")
+        self.real_merge(2, "docs(changelog): v0.2.0", "doc-changelog-v0.2.0", "develop")
+        r.checkout("main")
+        r.merge("develop", "Merge branch 'develop'")
+        r.write("package.json", PACKAGE_JSON.format(version="0.2.0"))
+        r.commit("release v0.2.0")
+        r.tag("v0.2.0")
+        r.checkout("develop")
+        r.checkout("back-merge-v0.2.0", new=True)
+        r.merge("main", "Back-merge: main → develop after v0.2.0")
+        self.real_merge(3, "chore(release): back-merge main into develop after v0.2.0", "back-merge-v0.2.0", "develop")
+        self.squash(4, "fix: survive unicode names", {"b.py": "1\n"})
+        code, out, err = self.prepare("v0.2.1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "### Bug fixes\n\n- Survive unicode names (#4)\n")
+
+    def test_a_hotfix_is_prepared_on_main_after_the_pick(self) -> None:
+        r = self.repo
+        fix = self.squash(2, "fix: survive unicode names", {"b.py": "1\n"})
+        r.checkout("main")
+        r.pick(fix)
+        code, out, err = self.prepare("v0.1.1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "### Bug fixes\n\n- Survive unicode names (#2)\n")
+
+
 class GitHubReadTests(Fixture):
     """The read through gh, against a stand-in gh on PATH."""
 
