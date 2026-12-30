@@ -58,7 +58,9 @@ nothing is written. With --highlights FILE the complete section, carrying that
 paragraph and dated today (UTC), is put into CHANGELOG.md below
 "## [Unreleased]", the file being created when it is absent. A section already
 there for the same tag is replaced, and the rest of the file is left as it is, so
-the command can be run again after a correction on the release branch. An empty
+the command can be run again after a correction on the release branch. Text
+between "## [Unreleased]" and the next "## " heading is refused, with its lines,
+since the section would enclose it and a second run delete it. An empty
 paragraph is refused, as is one holding a "## " heading. The range, the pull requests left
 out and the warnings go to standard error; no job summary is written.
 
@@ -187,9 +189,9 @@ Exit codes:
   2  bad arguments: a command line the parser rejects, no tag, a tag that is
      not vX.Y.Z, generate with a tag that does not exist, --repo not the root
      of a git checkout, insert with no release-body.md, prepare with a tag that
-     exists or is not greater than the highest release tag, and a --highlights
-     file that is unreadable, empty or holds a "## " heading, or is given to
-     another mode
+     exists or is not greater than the highest release tag or with text under
+     "## [Unreleased]", and a --highlights file that is unreadable, empty or
+     holds a "## " heading, or is given to another mode
 """
 
 from __future__ import annotations
@@ -1307,6 +1309,30 @@ def put_section(path: Path, tag: str, section: str) -> str:
     return done
 
 
+def refuse_text_under_unreleased(path: Path) -> None:
+    """A section put below "## [Unreleased]" encloses whatever stood between that
+    heading and the next one, and a second run, which replaces the section, would
+    delete it: such text is refused, with its lines."""
+    if not path.exists():
+        return
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ChangelogError(f"{path.name} cannot be read: {e}") from None
+    lines = text.split("\n")
+    start = next((i for i, line in enumerate(lines) if line.startswith("## [Unreleased]")), None)
+    if start is None:
+        return
+    following = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), None)
+    end = following if following is not None else len(text[: before_footer(text)].rstrip().split("\n"))
+    held = [f"line {i + 1}: {lines[i].rstrip()}" for i in range(start + 1, end) if lines[i].strip()]
+    if held:
+        raise UsageError(
+            f"{path.name} has text under \"## [Unreleased]\", which a release's section would enclose and a second "
+            "run delete; move it (into the --highlights paragraph, for one) and run again: " + "; ".join(held)
+        )
+
+
 def own_version() -> str:
     """dev-tools' version, from the VERSION.txt of the checkout this script runs from."""
     try:
@@ -1498,6 +1524,7 @@ def prepare(repo: Repository, tag: str, highlights_arg: str | None) -> None:
     if highest and version_key(tag) <= version_key(highest):
         raise UsageError(f"--tag {tag} is not greater than the highest release tag, {highest}")
     paragraph = None if highlights_arg is None else read_highlights(highlights_arg)
+    refuse_text_under_unreleased(repo.root / CHANGELOG)
 
     result = build_list(git, read_pull_requests(repo), tag, end="HEAD")
     print(

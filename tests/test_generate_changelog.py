@@ -1817,6 +1817,36 @@ class PrepareTests(Fixture):
         self.assertEqual(stub.calls, [])
         self.fetch.assert_called_once_with(SLUG)
 
+    def test_text_under_unreleased_is_refused_and_nothing_is_lost(self) -> None:
+        heading = "## [Unreleased]\n"
+        noted = self.OLD.replace(heading, heading + "\n- hand-written note\n")
+        footer = "[Unreleased]: https://example.invalid/compare\n"
+        for text, line in (
+            (noted, "line 7: - hand-written note"),
+            (noted.replace("\n", "\r\n"), "line 7: - hand-written note"),
+            # with no section below, the file's end bounds it, its link references apart
+            ("# Changelog\n\n" + heading + "\n- hand-written note\n\n" + footer, "line 5: - hand-written note"),
+            ("# Changelog\n\n" + heading + "- hand-written note", "line 4: - hand-written note"),
+        ):
+            with self.subTest(text=text):
+                path = self.repo.path / "CHANGELOG.md"
+                path.write_bytes(text.encode("utf-8"))
+                for _ in range(2):
+                    code, out, err = self.write()
+                    self.assertEqual(code, 2, err)
+                    self.assertIn(line, err)
+                    self.assertNotIn("https://example.invalid", err)
+                    self.assertEqual(self.changelog(), text)
+
+    def test_link_references_under_unreleased_alone_are_not_text(self) -> None:
+        text = "# Changelog\n\n## [Unreleased]\n[Unreleased]: https://example.invalid/compare\n"
+        (self.repo.path / "CHANGELOG.md").write_text(text, encoding="utf-8")
+        for _ in range(2):
+            code, out, err = self.write()
+            self.assertEqual(code, 0, err)
+        self.assertIn("[Unreleased]: https://example.invalid/compare\n", self.changelog())
+        self.assertEqual(self.changelog().count("## [v0.2.0]"), 1)
+
     def test_the_section_goes_below_unreleased_dated_today(self) -> None:
         code, out, err = self.write()
         self.assertEqual(code, 0, err)
