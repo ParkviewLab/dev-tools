@@ -32,8 +32,8 @@ Modes
             already holds a section for the tag, it does nothing and says so, so
             a re-run after a partial failure never adds a second section.
   both      generate, then insert (the default).
-  prepare   Write the section of a release that is not made yet, before its
-            promotion; described below.
+  prepare   Write the section of a release that is not made yet, on its release
+            branch; described below.
 
 The tag comes from --tag, else from GITHUB_REF on a tag push; with neither,
 the script refuses in every mode and exits with status 2. --tag serves every
@@ -42,20 +42,24 @@ release. prepare takes the tag from --tag alone.
 
 prepare
 -------
-For a repository whose changelog is written on develop before the release. --tag
-names the release to come: the tag must not exist, and must be greater than the
-highest vX.Y.Z tag. The list is built by the rules below over the range that ends
-at HEAD in place of the tag, so fetch the branches and tags first. No model call
-is made and the anthropic SDK is not imported: whoever prepares the release
-writes the Highlights paragraph.
+For a repository whose changelog is written before the release, on the release
+branch release-vX.Y.Z: cut from develop, or from main for a hotfix, whose pull
+request into main carries the section with the version. --tag names the release
+to come: the tag must not exist, and must be greater than the highest vX.Y.Z
+tag. The list is built by the rules below over the range that ends at HEAD in
+place of the tag, so fetch the branches and tags first. A commit already on the
+release branch that changes only the version or only CHANGELOG.md is bookkeeping,
+so the section can be prepared before or after `git bump`. No model call is made
+and the anthropic SDK is not imported: the working agent writes the Highlights
+paragraph.
 
 Without --highlights the section's list is printed to standard output, and
 nothing is written. With --highlights FILE the complete section, carrying that
 paragraph and dated today (UTC), is put into CHANGELOG.md below
 "## [Unreleased]", the file being created when it is absent. A section already
 there for the same tag is replaced, and the rest of the file is left as it is, so
-the command can be run again when something else merges. An empty paragraph is
-refused, as is one holding a "## " heading. The range, the pull requests left
+the command can be run again after a correction on the release branch. An empty
+paragraph is refused, as is one holding a "## " heading. The range, the pull requests left
 out and the warnings go to standard error; no job summary is written.
 
 With --reuse-committed, which the release workflow passes, generate first looks
@@ -101,8 +105,8 @@ D18) are marked in the comments below:
       direct commit, and the script warns, naming G when the commit re-applies
       G's change.
   R3  A pull request from this repository, not a fork, whose head branch is
-      develop, main or back-merge-vX.Y.Z carries work recorded elsewhere and
-      is not listed (D9). Its merge is examined under R5 (iii) and its other
+      develop, main, release-vX.Y.Z or back-merge-vX.Y.Z carries work recorded
+      elsewhere and is not listed (D9). Its merge is examined under R5 (iii) and its other
       commits one by one (D10); a carrier merged by squash is left out with a
       warning. Carriers are left out of the patch-id index (D7).
   R4  A pull request is not listed when a commit attributed to it is reachable
@@ -231,9 +235,11 @@ CONVENTIONAL = re.compile(
 )
 # D18: at the start of a line, case-sensitive.
 BREAKING_LINE = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
-# D9: the head branches of a carrier, from this repository only.
+# D9: the head branches of a carrier, from this repository only: the two trunks, a
+# release's branch, whose pull request carries the release into main, and the
+# branch of its back-merge.
 CARRIER_HEADS = ("develop", "main")
-BACK_MERGE_HEAD = re.compile(r"^back-merge-v[0-9]+\.[0-9]+\.[0-9]+$")
+VERSIONED_CARRIER_HEAD = re.compile(r"^(?:release|back-merge)-v[0-9]+\.[0-9]+\.[0-9]+$")
 REMOTE_RE = re.compile(r"github\.com[:/](?P<owner>[^/:]+)/(?P<name>[^/]+?)(?:\.git)?/?$")
 SECTION_HEAD_RE = re.compile(r"^## \[(v\d+\.\d+\.\d+)\]")
 
@@ -529,7 +535,7 @@ class History:
         pr = self.prs.get(n)
         if pr is None or not pr.same_repository:
             return False
-        return pr.head in CARRIER_HEADS or bool(BACK_MERGE_HEAD.match(pr.head))
+        return pr.head in CARRIER_HEADS or bool(VERSIONED_CARRIER_HEAD.match(pr.head))
 
     def message(self, sha: str) -> str:
         if self._messages is None:

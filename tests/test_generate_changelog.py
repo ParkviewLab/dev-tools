@@ -1769,7 +1769,7 @@ class CommandLineTests(Fixture):
 
 
 class PrepareTests(Fixture):
-    """--mode=prepare: the section of a release not yet made, written on develop."""
+    """--mode=prepare: the section of a release not yet made."""
 
     OLD = (
         "# Changelog\n\nPreamble.\n\n## [Unreleased]\n\n## [v0.1.0] - 2026-01-01\n\n"
@@ -1957,6 +1957,107 @@ class PrepareTests(Fixture):
         code, out, err = self.prepare("v0.1.1")
         self.assertEqual(code, 0, err)
         self.assertEqual(out, "### Bug fixes\n\n- Survive unicode names (#2)\n")
+
+
+class ReleaseBranchTests(Fixture):
+    """--mode=prepare on a release branch, release-vX.Y.Z, cut from develop, or from main
+    for a hotfix, whose pull request into main carries the version and the section; the
+    tag is lightweight, on that pull request's merge commit."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        r = self.repo
+        self.version("0.1.0")
+        r.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n")
+        r.commit("chore: initial commit")
+        r.git("tag", "v0.1.0")
+        r.checkout("develop", new=True)
+        self.version("0.1.1-dev0")
+        r.commit("chore: open 0.1.1-dev0 dev cycle")
+        self.squash(1, "feat: greet by name", {"a.py": "1\n"})
+        self.paragraph = self.tmp / "highlights.md"
+        self.paragraph.write_text("Greets by name.\n", encoding="utf-8")
+
+    def version(self, value: str) -> None:
+        self.repo.write("package.json", PACKAGE_JSON.format(version=value))
+
+    def cut(self, version: str, base: str) -> None:
+        self.repo.checkout(base)
+        self.repo.checkout(f"release-v{version}", new=True)
+
+    def bump(self, version: str) -> None:
+        self.version(version)
+        self.repo.commit(f"release v{version}")
+
+    def prepare(self, version: str, *argv: str) -> str:
+        code, out, err = self.run_main("--mode=prepare", "--tag", f"v{version}", "--repo", str(self.repo.path), *argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def release(self, version: str, number: int) -> None:
+        """The release branch's pull request merged into main, and the tag."""
+        self.real_merge(number, f"release v{version}", f"release-v{version}", "main")
+        self.repo.git("tag", f"v{version}")
+        self.assertEqual(self.repo.git("cat-file", "-t", f"refs/tags/v{version}"), "commit")
+
+    def back_merge(self, version: str, number: int) -> None:
+        r, x, y, z = self.repo, *version.split(".")
+        r.checkout("develop")
+        r.checkout(f"back-merge-v{version}", new=True)
+        r.merge("main", f"Back-merge: main → develop after v{version}")
+        self.bump_dev(f"{x}.{y}.{int(z) + 1}-dev0")
+        self.real_merge(number, f"chore(release): back-merge main into develop after v{version}",
+                        f"back-merge-v{version}", "develop")
+
+    def bump_dev(self, value: str) -> None:
+        self.version(value)
+        self.repo.commit(f"chore: open {value} dev cycle")
+
+    def test_cut_from_develop_the_list_is_what_merged_into_develop_since_the_last_tag(self) -> None:
+        self.cut("0.2.0", "develop")
+        self.bump("0.2.0")
+        self.assertEqual(self.prepare("0.2.0"), "### Features\n\n- Greet by name (#1)\n")
+        self.prepare("0.2.0", "--highlights", str(self.paragraph))
+        self.repo.commit("docs(changelog): v0.2.0")
+        self.release("0.2.0", 2)
+        self.back_merge("0.2.0", 3)
+        self.squash(4, "fix: survive unicode names", {"b.py": "1\n"})
+        self.cut("0.2.1", "develop")
+        self.bump("0.2.1")
+        self.assertEqual(self.prepare("0.2.1"), "### Bug fixes\n\n- Survive unicode names (#4)\n")
+
+    def test_a_correction_on_the_release_branch_joins_the_list_when_prepared_again(self) -> None:
+        self.cut("0.2.0", "develop")
+        self.bump("0.2.0")
+        self.prepare("0.2.0", "--highlights", str(self.paragraph))
+        self.repo.commit("docs(changelog): v0.2.0")
+        self.repo.write("a.py", "2\n")
+        correction = self.repo.commit("fix: greet an empty name")
+        self.assertEqual(
+            self.prepare("0.2.0"),
+            "### Features\n\n- Greet by name (#1)\n\n### Direct commits\n\n"
+            f"- fix: greet an empty name ({correction[:7]})\n",
+        )
+
+    def test_the_release_pull_request_is_not_listed_at_its_own_tag(self) -> None:
+        self.cut("0.2.0", "develop")
+        self.bump("0.2.0")
+        self.release("0.2.0", 2)
+        result = self.build("v0.2.0")
+        self.assertEqual(self.groups(result), {"Features": [1]})
+        self.assertEqual(self.direct(result), [])
+        self.assertEqual(self.kept_out(result), ([2], []))
+
+    def test_a_hotfix_branch_cut_from_main_lists_the_fix_alone(self) -> None:
+        fix = self.squash(2, "fix: survive unicode names", {"b.py": "1\n"})
+        self.cut("0.1.1", "main")
+        self.repo.pick(fix, "-x")
+        self.bump("0.1.1")
+        self.assertEqual(self.prepare("0.1.1"), "### Bug fixes\n\n- Survive unicode names (#2)\n")
+        self.release("0.1.1", 3)
+        result = self.build("v0.1.1")
+        self.assertEqual(self.groups(result), {"Bug fixes": [2]})
+        self.assertEqual(self.kept_out(result), ([3], []))
 
 
 class GitHubReadTests(Fixture):
