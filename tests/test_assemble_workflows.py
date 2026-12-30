@@ -400,6 +400,47 @@ class ReleaseJobTests(Base):
                 self.assertIn("release: differs from its part, declared as a slot", output)
 
 
+class EnvironmentTests(Base):
+    """A slot does not excuse a job's `environment:`."""
+
+    SLOT = 'targets = ["installers"]\ndev = false\n[[slots]]\njob = "installers"\nreason = "no Windows leg"\n'
+
+    def setUp(self) -> None:
+        super().setUp()
+        part = self.hb / "templates/.github/workflows/release/installers.yml"
+        part.write_text(part.read_text().replace("    needs: gate\n", "    needs: gate\n    environment: release\n"))
+
+    def test_an_old_job_restored_without_the_environment_is_drift(self) -> None:
+        """The job as a repository had it before the part named an environment."""
+        self.assemble(self.SLOT)
+        self.tamper("release.yml", "    environment: release\n    steps:\n      - run: installers\n",
+                    "    strategy:\n      matrix:\n        os: [macos-latest, ubuntu-latest]\n"
+                    "    steps:\n      - run: installers --own-signing\n")
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("installers: differs from its part, declared as a slot", output)
+        self.assertIn("installers: `environment:` is absent, the part's is release; a slot does not cover this", output)
+        self.assertNotIn("every difference is a declared slot", output)
+
+    def test_another_environment_is_drift(self) -> None:
+        self.assemble(self.SLOT)
+        self.tamper("release.yml", "    environment: release\n", "    environment:\n      name: staging\n")
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("`environment:` is staging, the part's is release", output)
+
+    def test_the_same_environment_in_the_mapping_form_passes(self) -> None:
+        self.assemble(self.SLOT)
+        self.tamper("release.yml", "    environment: release\n",
+                    "    environment:\n      # the signing keys\n      name: 'release'\n      url: https://example.org\n")
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+
+    def test_the_write_path_says_to_keep_the_environment(self) -> None:
+        _, output = self.assemble(self.SLOT)
+        self.assertIn("release.yml: installers: keep `environment: release` when restoring the slot", output)
+
+
 class DeclarationErrorTests(Base):
     def assert_declaration_error(self, declaration: str, message: str) -> None:
         status, output = self.assemble(declaration)

@@ -80,6 +80,9 @@ STEP_RE = re.compile(r"^\s+- ")
 REPOSITORY_RE = re.compile(r"^\s+repository:\s*[\"']?([^\s\"'#]+)[\"']?\s*(#.*)?$")
 REF_RE = re.compile(r"^(\s+ref:\s*)(\S.*?)\s*$")
 PIN_MASK = "<a dev-tools release>"
+# A job's own `environment:` key, as a scalar or as a mapping with a `name:`.
+ENVIRONMENT_RE = re.compile(r"^    environment:[ \t]*([^#\n]*?)[ \t]*(?:#.*)?$", re.M)
+ENVIRONMENT_NAME_RE = re.compile(r"(?:\n(?:      .*|[ \t]*))*?\n      name:[ \t]*([^#\n]*?)[ \t]*(?:#.*)?$", re.M)
 
 
 class Error(Exception):
@@ -319,6 +322,28 @@ def report_pins(name: str, current: str, wanted: str) -> None:
             print(f"{name}: {job}: dev-tools pin {value}{note}; judged by the pin rule, not by this check")
 
 
+def environments(text: str) -> dict[str, str]:
+    """Each job's `environment:` name, or an empty string where the job has none."""
+    lines = text.splitlines()
+    regions = job_regions(text)
+    found: dict[str, str] = {}
+    for n, (first, job) in enumerate(regions):
+        end = regions[n + 1][0] - 1 if n + 1 < len(regions) else len(lines)
+        body = "\n".join(lines[first - 1 : end])
+        match = ENVIRONMENT_RE.search(body)
+        value = match.group(1) if match else ""
+        if match and not value:
+            named = ENVIRONMENT_NAME_RE.match(body, match.end())
+            value = named.group(1) if named else ""
+        found[job] = value.strip("\"'")
+    return found
+
+
+def covered(job: str, slots: set[str]) -> bool:
+    """Whether a declared slot covers the job."""
+    return job in slots or (job in FINAL_NAMES and bool(FINAL_NAMES & slots))
+
+
 def differences(current: str, wanted: str) -> list[tuple[str, str]]:
     """Each hunk of the difference, as (job, text)."""
     out: list[tuple[str, str]] = []
@@ -347,12 +372,20 @@ def check(path: Path, wanted: str, slots: set[str]) -> int:
         return 0
     undeclared = 0
     for job, hunk in differences(mask_pins(current), mask_pins(wanted)):
-        if job in slots or (job in FINAL_NAMES and FINAL_NAMES & slots):
+        if covered(job, slots):
             print(f"{name}: {job}: differs from its part, declared as a slot")
             continue
         undeclared += 1
         print(f"{name}: {job}: differs from its part, not declared")
         print("".join(f"    {line}" for line in hunk.splitlines(True)))
+    # A slot excuses a job's steps, not where the job runs: the environment is what
+    # hands it the secrets, or the identity a registry trusts.
+    have = environments(current)
+    for job, part_environment in environments(wanted).items():
+        if covered(job, slots) and job in have and have[job] != part_environment:
+            undeclared += 1
+            print(f"{name}: {job}: `environment:` is {have[job] or 'absent'}, the part's is "
+                  f"{part_environment or 'absent'}; a slot does not cover this")
     if not undeclared:
         print(f"{name}: every difference is a declared slot")
     return 1 if undeclared else 0
@@ -413,6 +446,10 @@ def main(argv: list[str] | None = None) -> int:
     declared = sorted(slots["release"] | slots["dev-release"])
     if declared:
         print("declared slots are not re-applied by the assembly; restore them by hand: " + ", ".join(declared))
+        for file, text, excused in (("release.yml", release, slots["release"]), ("dev-release.yml", dev, slots["dev-release"])):
+            for job, environment in environments(text or "").items():
+                if environment and covered(job, excused):
+                    print(f"{file}: {job}: keep `environment: {environment}` when restoring the slot")
     return 0
 
 
