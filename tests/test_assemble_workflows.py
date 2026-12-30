@@ -329,6 +329,77 @@ class PinTests(Base):
         self.assertNotIn("dev-tools pin", out)
 
 
+RELEASE_COMMENT = "  # Create the GitHub Release from the tag's section of CHANGELOG.md.\n"
+NEW_FINAL = (
+    "\n" + RELEASE_COMMENT +
+    "  release:\n    needs: [gate, TARGET_JOBS]\n    steps:\n"
+    "      - run: checkout\n"
+    "      # Installers target only: omit this step where the release builds none.\n"
+    "      - name: Download all built installers\n"
+    "        uses: actions/download-artifact@v7\n"
+    "      - name: Create GitHub Release\n        run: create\n"
+)
+
+
+class ReleaseJobTests(Base):
+    """A handbook whose final part's job is `release`; the tests above hold the older `changelog`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.hb / "templates/.github/workflows/release/changelog.yml").write_text(NEW_FINAL)
+
+    def undeclare(self) -> None:
+        (self.repo / ".github/workflows/.assembly.toml").unlink()
+
+    def test_the_final_job_takes_the_targets(self) -> None:
+        self.assertEqual(self.assemble('targets = ["docker", "pypi"]\n')[0], 0)
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "pypi", "release"])
+        self.assertIn("needs: [gate, docker, pypi]", self.release())
+        self.assertNotIn("download-artifact", self.release())
+        self.assertIn("      - run: checkout\n      - name: Create GitHub Release\n", self.release())
+        self.assertEqual(self.check()[0], 0)
+
+    def test_installers_keep_the_download_step(self) -> None:
+        self.assemble('targets = ["installers"]\n')
+        self.assertIn("download-artifact", self.release())
+        self.assertEqual(self.jobs(self.release()), ["gate", "installers", "release"])
+
+    def test_targets_are_read_beside_a_release_job(self) -> None:
+        self.assemble('targets = ["docker"]\n')
+        self.undeclare()
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+        self.assertIn("the targets are read from the workflow (docker)", output)
+
+    def test_a_repositorys_own_build_jobs_are_not_read_as_documents(self) -> None:
+        workflow = "name: Release\njobs:\n  gate:\n  installers-macos:\n  installers-linux:\n  release:\n"
+        (self.repo / ".github/workflows").mkdir(parents=True)
+        self.path().write_text(workflow)
+        status, output = run("--handbook", str(self.hb), "--repo", str(self.repo))
+        self.assertEqual(status, 2, output)
+        self.assertIn("names no target job", output)
+        self.assertEqual(self.release(), workflow)
+
+    def test_re_assembly_replaces_an_older_changelog_job(self) -> None:
+        final = self.hb / "templates/.github/workflows/release/changelog.yml"
+        final.write_text(PARTS["release/changelog.yml"])
+        self.assemble('targets = ["docker"]\n')
+        final.write_text(NEW_FINAL)
+        self.undeclare()
+        status, output = run("--handbook", str(self.hb), "--repo", str(self.repo))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "release"])
+
+    def test_a_slot_under_either_name_covers_the_job(self) -> None:
+        for name in ("changelog", "release"):
+            with self.subTest(name):
+                self.assemble(f'targets = ["docker"]\n[[slots]]\njob = "{name}"\nreason = "x"\n')
+                self.tamper("release.yml", "run: create", "run: create --more")
+                status, output = self.check()
+                self.assertEqual(status, 0, output)
+                self.assertIn("release: differs from its part, declared as a slot", output)
+
+
 class DeclarationErrorTests(Base):
     def assert_declaration_error(self, declaration: str, message: str) -> None:
         status, output = self.assemble(declaration)

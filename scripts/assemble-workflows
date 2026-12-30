@@ -13,7 +13,8 @@ repository has dev builds, from the parts in the handbook's
 `templates/.github/workflows/release/` and `dev-release/`, by the recipe in
 the handbook's `ci.md`: the head, the gate, the job of each publish target in
 the order docker, pypi, npm, installers, and then the job that creates the
-GitHub Release. `TARGET_JOBS` in that job's `needs:` becomes the repository's
+GitHub Release, which is the part `changelog.yml` whether its job is named
+`release` or, in an older handbook, `changelog`. `TARGET_JOBS` in that job's `needs:` becomes the repository's
 target jobs, and the installers download step is kept only with the installers
 target. For the documents target the release job is the target's own part.
 Dev parts exist for docker, pypi (as testpypi) and installers; npm has none,
@@ -29,7 +30,9 @@ slot, so the check can be run anywhere without preparing the repository first:
     header = "# SPDX-FileCopyrightText: 2026 …\\n\\n"   # placed above the head
     [[slots]]                      # each documented difference from a part
     job = "docker"                 # as the check prints it; "the head" for the
-    reason = "three images"        #   lines above the first job
+    reason = "three images"        #   lines above the first job; a slot for
+                                   #   "release" covers "changelog", and the
+                                   #   reverse
     workflow = "release"           # or "dev-release", or "both"; default
                                    #   "release"
 
@@ -65,7 +68,10 @@ from pathlib import Path
 
 RELEASE_ORDER = ["docker", "pypi", "npm", "installers"]
 DEV_PARTS = {"docker": "docker", "pypi": "testpypi", "installers": "installers"}
-FINAL_JOB = {"documents": "documents", "default": "changelog"}
+FINAL_JOB = {"documents": "documents", "default": "changelog"}  # part files, not job names
+# The names the job that creates the GitHub Release has had: an older handbook's part,
+# and a workflow assembled from it, call it `changelog`.
+FINAL_NAMES = {"release", "changelog"}
 JOB_RE = re.compile(r"^  ([a-z][a-z0-9_-]*):$", re.M)
 HEAD = "the head"
 WORKFLOW_SCOPES = {"release", "dev-release", "both"}
@@ -88,7 +94,9 @@ def infer_declaration(repo: Path) -> dict:
     text = release.read_text()
     jobs = [name for _, name in job_regions(text)]
     targets = [job for job in jobs if job in RELEASE_ORDER]
-    if "release" in jobs and not targets:
+    # documents only when nothing else is there: a repository whose own jobs build what it
+    # publishes ends in a `release` job too, and must not be read as documents
+    if "release" in jobs and set(jobs) <= {"gate", "release"}:
         targets = ["documents"]
     if not targets:
         raise Error(f"{release} names no target job; declare the targets in .assembly.toml")
@@ -339,7 +347,7 @@ def check(path: Path, wanted: str, slots: set[str]) -> int:
         return 0
     undeclared = 0
     for job, hunk in differences(mask_pins(current), mask_pins(wanted)):
-        if job in slots:
+        if job in slots or (job in FINAL_NAMES and FINAL_NAMES & slots):
             print(f"{name}: {job}: differs from its part, declared as a slot")
             continue
         undeclared += 1
