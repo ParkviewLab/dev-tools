@@ -466,6 +466,86 @@ class TheRelease(BackMergeCase):
         self.assertNotIn("does not allow merge commits", result.stderr)
 
 
+class ReleasedByPullRequest(BackMergeCase):
+    """The release reaches main by the merge of its release branch's pull request, with
+    a lightweight tag on that merge commit, and no release workflow commits to main."""
+
+    def assert_lightweight(self, tag):
+        self.assertEqual(self.origin("cat-file", "-t", f"refs/tags/{tag}"), "commit")
+
+    def test_a_release_branch_cut_from_develop_comes_back(self):
+        for kind, placeholder in (("pyproject", "0.1.2.dev0"), ("package", "3.5.2-dev0"), ("version-txt", "0.23.1")):
+            with self.subTest(kind):
+                self.setUp()
+                r = self.make(kind, by_pull_request=True)
+                self.assert_lightweight(r.tag2)
+                result = self.back_merge()
+                self.assertOk(result)
+                self.assertNotIn("picked onto main", result.stdout)
+                self.assertEqual(r.version_at("develop", cwd=r.origin), placeholder)
+                tip = self.origin("rev-parse", "develop")
+                self.assertTrue(self.is_ancestor(r.tag_commit, tip))
+                self.assertIn(f"## [{r.tag2}]", self.origin("show", "develop:CHANGELOG.md"))
+                self.assertIn("feature F", self.origin("show", "develop:other.txt"))
+                # the release branch is the agent's to delete: neither removed nor listed here
+                self.assertTrue(self.origin("branch", "--list", f"release-{r.tag2}"))
+                self.assertNotIn(f"release-{r.tag2}", result.stdout.split("== 13.")[1])
+                self.assertNoResidue()
+
+    def test_a_hotfix_branch_cut_from_main_comes_back(self):
+        for kind, placeholder in (("pyproject", "0.1.3.dev0"), ("package", "3.5.3-dev0"), ("version-txt", "0.23.2")):
+            with self.subTest(kind):
+                self.setUp()
+                r = self.make(kind, by_pull_request=True)
+                r.land_back_merge()
+                r.hotfix()
+                self.sb.set_gh_state(r.gh_state())
+                self.assert_lightweight(r.tag3)
+                result = self.back_merge()
+                self.assertOk(result)
+                self.assertIn(f"{r.tag3} is a release picked onto main", result.stdout)
+                self.assertEqual(r.version_at("develop", cwd=r.origin), placeholder)
+                self.assertIn(f"## [{r.tag3}]", self.origin("show", "develop:CHANGELOG.md"))
+                self.assertNoResidue()
+
+    def test_a_hotfix_over_a_release_not_yet_back_merged(self):
+        r = self.make(by_pull_request=True)
+        r.hotfix()
+        self.sb.set_gh_state(r.gh_state())
+        result = self.back_merge()
+        self.assertOk(result)
+        self.assertNotIn("picked onto main", result.stdout)
+        self.assertEqual(r.version_at("develop", cwd=r.origin), "0.1.3.dev0")
+        self.assertTrue(self.is_ancestor(r.tag_commit, self.origin("rev-parse", "develop")))
+
+    def test_a_version_change_on_develop_during_the_release_is_refused(self):
+        # conflicting with the release's bump, and merging cleanly with it
+        for version in ("0.1.1.dev1", "0.1.1"):
+            with self.subTest(version):
+                self.setUp()
+                r = self.make(by_pull_request=True)
+                r.set_version(r.releaser, version)
+                r.g("commit", "-q", "-am", "build: change the version (#4)")
+                r.g("push", "-q", "origin", "develop")
+                self.assertRefused(self.back_merge(), f"origin/develop's version is {version}, but the release "
+                                                      "was cut from develop at 0.1.1.dev0:")
+                self.assertEqual(self.sb.gh_state()["prs"], [])
+                self.assertNoResidue()
+
+    def test_a_correction_that_conflicts_with_develop_is_reconciled_by_pull_request(self):
+        def correct(repo):
+            repo.edit(repo.releaser, "app.txt", "line 1\nline 2 (corrected)\nline 3\n")
+            repo.g("commit", "-q", "-am", "fix: a correction after review")
+
+        r = self.make(by_pull_request=True, release_commits=correct)
+        self.push_to_develop("app.txt", "line 1\nline 2 (reworked)\nline 3\n", "feat: rework line 2 (#4)")
+        result = self.back_merge()
+        self.assertRefused(result, "conflicts in: app.txt")
+        self.assertIn("the pull request that reconciles a conflict", result.stderr)
+        self.assertNotIn("hotfix", result.stderr)
+        self.assertNoResidue()
+
+
 class Conflicts(BackMergeCase):
 
     def test_version_line_conflict_is_refused_before_merging(self):
@@ -499,7 +579,7 @@ class Conflicts(BackMergeCase):
                             r.releaser, check=False)
         self.assertEqual(clean.returncode, 0, "the premise: the plain merge is clean")
         result = self.back_merge()
-        self.assertRefused(result, "origin/develop's version is 0.1.1, but develop was promoted at 0.1.1.dev0:"
+        self.assertRefused(result, "origin/develop's version is 0.1.1, but the release was cut from develop at 0.1.1.dev0:"
                                    " a version change reached develop outside the release flow, whether or not"
                                    " the merge would conflict. Repair it (the version-line repair; the handbook's"
                                    " releases.md, \"The release's last step: the back-merge pull request\"): one"
@@ -936,7 +1016,7 @@ class PickedReleases(BackMergeCase):
         r.hotfix()
         self.sb.set_gh_state(r.gh_state())
         result = self.back_merge()
-        self.assertRefused(result, "origin/develop's version is 0.1.1.dev1, but develop was promoted at 0.1.1.dev0")
+        self.assertRefused(result, "origin/develop's version is 0.1.1.dev1, but the release was cut from develop at 0.1.1.dev0")
         self.assertIn("the version-line repair", result.stderr)
         self.assertEqual(self.origin("branch", "--list", "back-merge-*"), "")
         self.assertNoResidue()
@@ -1086,10 +1166,10 @@ class SeveralMergeBases(BackMergeCase):
         self.assertEqual(r.version_at("develop", cwd=r.origin), "0.1.3.dev0")
         self.assertNoResidue()
 
-    def test_a_picked_release_is_refused_with_the_exception(self):
-        # a hotfix branch cut from develop's F, before v0.1.1's back-merge landed, merged
-        # onto main rather than picked: v0.1.1's main commit and F are both merge bases,
-        # and the merge's second parent is not develop's, so no promotion is found
+    def test_a_branch_cut_from_develop_before_the_back_merge_is_refused_with_the_exception(self):
+        # a branch cut from develop's F, before v0.1.1's back-merge landed, and merged
+        # onto main: v0.1.1's main commit and F are both merge bases, and the branch is
+        # seen as cut from develop at F, though its tip is not develop's
         r = self.make("pyproject")
         g = r.g
         g("fetch", "-q", "origin")
@@ -1104,7 +1184,7 @@ class SeveralMergeBases(BackMergeCase):
         self.assertEqual(len(self.origin("merge-base", "--all", "develop", "main").split()), 2)
         result = self.back_merge()
         self.assertRefused(result, self.EXCEPTION)
-        self.assertIn("v0.1.2 is a release picked onto main", result.stdout)
+        self.assertIn("origin/develop's version is 0.1.2.dev0, but the release was cut from develop at 0.1.1.dev0", result.stderr)
         self.assertIn("2 merge bases", result.stderr)
         self.assertNotIn("the version-line repair", result.stderr)
         self.assertNotIn("the pull request that reconciles a conflict", result.stderr)
@@ -1123,7 +1203,7 @@ class SeveralMergeBases(BackMergeCase):
         self.sb.set_gh_state(r.gh_state())
         result = self.back_merge()
         self.assertRefused(result, self.EXCEPTION)
-        self.assertIn("origin/develop's version is 0.1.2.dev0, but develop was promoted at 0.1.1.dev0", result.stderr)
+        self.assertIn("origin/develop's version is 0.1.2.dev0, but the release was cut from develop at 0.1.1.dev0", result.stderr)
         self.assertIn("2 merge bases", result.stderr)
         self.assertNotIn("the version-line repair", result.stderr)
         self.assertNotIn("the pull request that reconciles a conflict", result.stderr)
@@ -1153,7 +1233,7 @@ class ProjectVersion(BackMergeCase):
         r.g("commit", "-q", "-am", "chore: dev build v3.5.1-dev1")
         r.g("push", "-q", "origin", "develop")
         result = self.back_merge()
-        self.assertRefused(result, "origin/develop's version is 3.5.1-dev1, but develop was promoted at 3.5.1-dev0")
+        self.assertRefused(result, "origin/develop's version is 3.5.1-dev1, but the release was cut from develop at 3.5.1-dev0")
         self.assertNoResidue()
 
     def test_an_unparseable_version_file_on_develop(self):
