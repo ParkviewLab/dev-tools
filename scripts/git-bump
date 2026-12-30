@@ -10,7 +10,9 @@
 # release's pull request into main.
 #
 # It commits on whatever branch is checked out: in a release, the release branch
-# release-vX.Y.Z, cut from develop, or from main for a hotfix.
+# release-vX.Y.Z, cut from develop, or from main for a hotfix. Fetch the tags
+# first (git fetch --tags origin): they are made on GitHub, and from a dev version
+# <kind> computes from the last release tag this clone holds.
 #
 #   git bump patch     # 0.1.5 -> 0.1.6
 #   git bump minor     # 0.1.6 -> 0.2.0

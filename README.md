@@ -335,8 +335,8 @@ The helpers' part in steps 6 and 12:
 
 ```bash
 # step 6, in the release-vX.Y.Z worktree; <dev-tools> is the dev-tools-main worktree
+git fetch --tags origin                  # first: the tags are made on GitHub, and git bump and the list read them
 git bump <patch|minor|major|release|X.Y.Z>
-git fetch --tags origin
 uv run --script <dev-tools>/scripts/generate-changelog --mode=prepare --tag vX.Y.Z                       # prints the list
 uv run --script <dev-tools>/scripts/generate-changelog --mode=prepare --tag vX.Y.Z --highlights <file>   # writes the section
 git add CHANGELOG.md && git commit -m "docs(changelog): vX.Y.Z" && git push
