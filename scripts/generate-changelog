@@ -14,8 +14,10 @@ Usage:
     generate-changelog [--mode generate|insert|both] [--tag vX.Y.Z] [--repo DIR] [--reuse-committed]
     generate-changelog --mode=prepare --tag vX.Y.Z [--highlights FILE] [--repo DIR]
 
-One script for every ParkviewLab release workflow, run from a checkout of
-dev-tools at a pinned release. It reports on the repository at --repo (default:
+One script for every ParkviewLab repository that keeps a changelog: run by its
+release workflow, where that workflow still writes the changelog, from a
+checkout of dev-tools at a pinned release, and otherwise by the working agent,
+with --mode=prepare. It reports on the repository at --repo (default:
 the current directory), which must be the root of its git checkout; it never
 takes the repository from its own location, so a dev-tools checkout inside the
 workspace is not read. The only thing it reads from its own checkout is its own
@@ -64,9 +66,9 @@ since the section would enclose it and a second run delete it. An empty
 paragraph is refused, as is one holding a "## " heading. The range, the pull requests left
 out and the warnings go to standard error; no job summary is written.
 
-With --reuse-committed, which the release workflow passes, generate first looks
-in CHANGELOG.md on origin/main: when a section for the tag is already there, it
-writes that section to release-body.md unchanged, reads nothing from GitHub,
+With --reuse-committed, which a release workflow that still writes the
+changelog passes, generate first looks in CHANGELOG.md on origin/main: when a
+section for the tag is already there, it writes that section to release-body.md unchanged, reads nothing from GitHub,
 makes no model call, and says so. A re-run of a release job whose section was
 committed before the job failed therefore creates the Release from the
 committed text, and the two published forms agree. Without the option the
