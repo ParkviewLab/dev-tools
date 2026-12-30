@@ -27,7 +27,7 @@ full
       expected set, computed by the measurement's method but with the carriers
       as ruling 9a defines them: the pull requests whose merge commit, as GitHub
       records it, lies in the release's range, less those from the repository
-      itself whose head branch is develop, main or back-merge-vX.Y.Z.
+      itself whose head branch is develop, main, release-vX.Y.Z or back-merge-vX.Y.Z.
 
     Writes the report (default: acceptance-report.md in --work) and exits 0
     when every tag passes and every recorded tag exists, 1 when a tag's list
@@ -100,7 +100,7 @@ REPOS = (
 )
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 REMOTE_RE = re.compile(r"github\.com[:/](?P<owner>[^/:]+)/(?P<name>[^/]+?)(?:\.git)?/?$")
-BACK_MERGE_HEAD = re.compile(r"^back-merge-v[0-9]+\.[0-9]+\.[0-9]+$")
+VERSIONED_CARRIER_HEAD = re.compile(r"^(?:release|back-merge)-v[0-9]+\.[0-9]+\.[0-9]+$")
 PR_LINE = re.compile(r"\(#(\d+)\)$")
 PR_ANY = re.compile(r"\(#(\d+)\)")
 HASH_LINE = re.compile(r"\(([0-9a-f]{7,40})\)$")
@@ -219,7 +219,7 @@ def merged_pull_requests(slug: str) -> dict[int, Merged]:
 
 
 def is_carrier(pr: Merged) -> bool:
-    return pr.same_repository and (pr.head in ("develop", "main") or bool(BACK_MERGE_HEAD.match(pr.head)))
+    return pr.same_repository and (pr.head in ("develop", "main") or bool(VERSIONED_CARRIER_HEAD.match(pr.head)))
 
 
 def expected_set(clone: Path, prs: dict[int, Merged], prev: str | None, tag: str) -> tuple[list[int], list[int]]:

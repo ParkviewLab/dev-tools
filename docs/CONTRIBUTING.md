@@ -11,8 +11,8 @@ This repo follows the ParkviewLab conventions; the authoritative, org-wide versi
 ## Branch & PR flow
 
 - Branch off `develop` into an ephemeral worktree named with a prefix: `feature-`, `bug-`/`fix-`, `doc-`, `test-`, `ops-`, `ci-`, `build-`, `release-` (hyphen, not slash). See the handbook's `branching.md`.
-- Open a PR into `develop`. The repo is merge-commit only, so the merge button can only make a merge commit; merging is the maintainer's action.
-- Releases are cut from `main` via the CLI (`git merge --no-ff develop`, then `git bump` and `git release`), not a PR, and end with the back-merge pull request from `back-merge-<tag>`, which `git back-merge` opens, checks and merges. See the handbook's `releases.md`.
+- Open a PR into `develop`. The repo is merge-commit only, so the merge button can only make a merge commit; when the checks pass, the agent that opened the PR merges it (the handbook's `branching.md` gives who merges).
+- A release is a pull request into `main` from a release branch `release-vX.Y.Z`, cut from `develop` (for a hotfix, from `main`), which carries the version set with `git bump`. The owner's merge of it is the approval of the release. It ends with the back-merge pull request from `back-merge-<tag>`, which the working agent's `git back-merge` opens, checks and merges; the agent then removes the release branch. See the handbook's `releases.md` and the [README](../README.md#release-flow-in-brief).
 
 ## Commit / PR-title convention (this is what the release notes read)
 
@@ -31,12 +31,12 @@ A PR can't be merged until the required checks pass (the tests, REUSE, the versi
 
 ## Versioning
 
-The version lives in `VERSION.txt` only; never hard-code it elsewhere, and never type it on a `git tag` line: use `git bump` / `git release` from this repository. See the handbook's `releases.md`.
+The version lives in `VERSION.txt` only; never hard-code it elsewhere, and never type it on a `git tag` line: set it with `git bump` on the release branch. This repository has not yet brought in `tag-on-merge.yml`, so until it does the owner tags the release's merge commit on `main` with `git release`. See the handbook's `releases.md`.
 
 ## Changes to the scripts that workflows run
 
-Three scripts run inside other repositories' workflows, each from a checkout of this repository at an exact release: `back-merge-check` (the version guard), `generate-changelog` (the `changelog` job of a repository whose release workflow writes the changelog; elsewhere it is run by hand, with `--mode=prepare`, and pinned by nothing) and `build-pages-site` (the documentation site). A change to one of them reaches a repository only when that repository's pin moves: the version guard's and the changelog job's pins follow the floor policy in the handbook's `ci.md` ("Shared dev scripts"), and the documentation site's pin is bumped deliberately (`docs-site.md`). So a release that changes `back-merge-check` or `generate-changelog` raises that script's floor, and a release that changes any of the three should say in its notes what changed for the repositories that pin it.
+Three scripts run inside other repositories' workflows, each from a checkout of this repository at an exact release: `back-merge-check` (the version guard), `generate-changelog` (the `changelog` job of a repository whose release workflow writes the changelog; elsewhere the working agent runs it with `--mode=prepare` on the release branch, and it is pinned by nothing) and `build-pages-site` (the documentation site). A change to one of them reaches a repository only when that repository's pin moves: the version guard's and the changelog job's pins follow the floor policy in the handbook's `ci.md` ("Shared dev scripts"), and the documentation site's pin is bumped deliberately (`docs-site.md`). So a release that changes `back-merge-check` or `generate-changelog` raises that script's floor, and a release that changes any of the three should say in its notes what changed for the repositories that pin it.
 
 ## AI contributors
 
-Follow the behavioural contract in the handbook's `ai-collaboration.md` (notably: merging a feature pull request is the user's action, and tagging and releasing need an explicit, per-release go-ahead).
+Follow the behavioural contract in the handbook's `ai-collaboration.md` (notably: a release needs the owner's say that one is wanted, only the owner's merge changes `main`, and an agent makes no tag).

@@ -1929,7 +1929,7 @@ class PrepareTests(Fixture):
         self.assertIn("- Greet by name (#1)", out)
         self.assertIn("- chore: initial commit (", out)
 
-    def test_the_changelogs_own_pull_request_is_absent_from_the_next_release(self) -> None:
+    def test_a_changelog_only_pull_request_is_absent_from_the_next_release(self) -> None:
         r = self.repo
         r.checkout("doc-changelog-v0.2.0", new=True)
         self.assertEqual(self.write()[0], 0)
@@ -1948,15 +1948,6 @@ class PrepareTests(Fixture):
         code, out, err = self.prepare("v0.2.1")
         self.assertEqual(code, 0, err)
         self.assertEqual(out, "### Bug fixes\n\n- Survive unicode names (#4)\n")
-
-    def test_a_hotfix_is_prepared_on_main_after_the_pick(self) -> None:
-        r = self.repo
-        fix = self.squash(2, "fix: survive unicode names", {"b.py": "1\n"})
-        r.checkout("main")
-        r.pick(fix)
-        code, out, err = self.prepare("v0.1.1")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(out, "### Bug fixes\n\n- Survive unicode names (#2)\n")
 
 
 class ReleaseBranchTests(Fixture):

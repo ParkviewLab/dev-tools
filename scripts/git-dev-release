@@ -6,8 +6,9 @@
 #
 # On-demand DEVELOPMENT build: a candidate for local testing, the dev counterpart
 # of each of the repository's publish targets that has one (the handbook's
-# releases.md, "What a release publishes"). For the real release, use `git bump` /
-# `git release`, and `git back-merge` after it. It follows the repository's
+# releases.md, "What a release publishes"). A real release follows the handbook's
+# release process instead: `git bump` on the release branch, a tag made on GitHub
+# and `git back-merge` after it. This command follows the repository's
 # dev-release.yml as it stands on origin/develop:
 #
 #   - where the workflow declares the `kind` input, the build takes its version in

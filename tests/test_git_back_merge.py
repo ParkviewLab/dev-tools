@@ -209,8 +209,8 @@ class HappyPaths(BackMergeCase):
         self.assertNoResidue()
 
     def test_a_code_repository_whose_release_writes_no_changelog_commit(self):
-        # the changelog is written on develop before the release, so the release job
-        # commits nothing to main: none is waited for, and none is required
+        # the changelog is written before the release, so the release job commits
+        # nothing to main: none is waited for, and none is required
         for kind, placeholder in (("pyproject", "0.1.2.dev0"), ("package", "3.5.2-dev0")):
             with self.subTest(kind):
                 self.setUp()
