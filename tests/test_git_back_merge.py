@@ -571,6 +571,23 @@ class ReleasedByPullRequest(BackMergeCase):
                 self.assertIn(f"## [{r.tag3}]", self.origin("show", "develop:CHANGELOG.md"))
                 self.assertNoResidue()
 
+    def test_a_hotfix_whose_fix_was_merged_not_picked_comes_back(self):
+        # the fix commit is then a merge base of the release branch and develop,
+        # though nothing of develop's first-parent line
+        for kind, placeholder in (("pyproject", "0.1.3.dev0"), ("package", "3.5.3-dev0"), ("version-txt", "0.23.2")):
+            with self.subTest(kind):
+                self.setUp()
+                r = self.make(kind, by_pull_request=True)
+                r.land_back_merge()
+                r.hotfix(merged=True)
+                self.sb.set_gh_state(r.gh_state())
+                result = self.back_merge()
+                self.assertOk(result)
+                self.assertIn(f"{r.tag3} is a release picked onto main", result.stdout)
+                self.assertEqual(r.version_at("develop", cwd=r.origin), placeholder)
+                self.assertTrue(self.is_ancestor(r.tag_commit, self.origin("rev-parse", "develop")))
+                self.assertNoResidue()
+
     def test_a_hotfix_over_a_release_not_yet_back_merged(self):
         r = self.make(by_pull_request=True)
         r.hotfix()

@@ -843,13 +843,15 @@ class ReleasedRepo:
         g("switch", "-q", "develop")
 
     def hotfix(self, version: str | None = None, fix: tuple[str, str] = ("fix.txt", "fix\n"),
-               after_fix=None) -> None:
+               after_fix=None, merged: bool = False) -> None:
         """Release a fix picked whole onto main, as the handbook's rule gives it: the
         fix merged into develop by a real merge, as GitHub makes it; on main,
         `git cherry-pick -m 1` of that merge, the bump to the hotfix version (HOTFIX,
         or version), its tag and, where the release writes a changelog, the bot's
         changelog commit. fix is the file the fix writes and its text; after_fix(repo),
-        if given, adds commits to develop after the fix's merge. Sets v3, tag3,
+        if given, adds commits to develop after the fix's merge. With merged (which
+        needs by_pull_request and a back-merged v2), the fix branch is cut from main
+        and merged into develop and into the release branch, not picked. Sets v3, tag3,
         tag3_commit, placeholder3, fix_merge and main_tip, and makes the hotfix the
         release that gh_state describes."""
         g = self.g
@@ -858,13 +860,12 @@ class ReleasedRepo:
         g("fetch", "-q", "origin")
         g("switch", "-q", "develop")
         g("merge", "-q", "--ff-only", "origin/develop")
-        g("switch", "-q", "-c", "fix-x")
+        g("switch", "-q", "-c", "fix-x", *(["origin/main"] if merged else []))
         self.edit(self.releaser, fix[0], fix[1])
         g("add", fix[0])
         g("commit", "-q", "-m", "fix: x")
         g("switch", "-q", "develop")
         g("merge", "-q", "--no-ff", "fix-x", "-m", "fix: x (#8)")
-        g("branch", "-q", "-D", "fix-x")
         self.fix_merge = g("rev-parse", "HEAD")
         if after_fix:
             after_fix(self)
@@ -874,7 +875,11 @@ class ReleasedRepo:
         section = f"# Changelog\n\n## [{self.tag3}]\n- x\n\n## [{self.tag2}]\n- feature A\n"
         if self.by_pull_request:
             g("switch", "-q", "-c", f"release-{self.tag3}")
-        g("cherry-pick", "-m", "1", self.fix_merge)
+        if merged:
+            g("merge", "-q", "--no-ff", "fix-x", "-m", "fix: x (#9)")
+        else:
+            g("cherry-pick", "-m", "1", self.fix_merge)
+        g("branch", "-q", "-D", "fix-x")
         if self.by_pull_request:
             self.merge_release(self.v3, section)
         else:

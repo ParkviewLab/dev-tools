@@ -32,8 +32,9 @@
 # older tag, waits for develop's required checks, and merges it with --merge
 # --match-head-commit, never --admin. A release picked onto main (a hotfix: a
 # fix picked onto main, with `git cherry-pick -m 1`, or onto a release branch cut
-# from main, so that what the back-merge brings of main's first-parent line holds
-# nothing of develop's that main did not already have) has its merge made
+# from main, or merged into both, so that what the back-merge brings of main's
+# first-parent line holds no commit of develop's first-parent line that main did
+# not already have) has its merge made
 # otherwise: `git commit-tree` of the tree `back-merge-check
 # --merge-tree` gives, which in a code repository is the automatic merge with the
 # project's version lines of develop and the merge base set to main's, since the
@@ -391,17 +392,20 @@ fi
 # merge: of the release branch's pull request, or of develop itself in a repository
 # that has not switched to that. What a back-merge brings of main's own history is
 # the tag's first-parent line as far as develop's tip holds it: the release was cut
-# from develop where a merge on that stretch brought main a commit of develop's that
-# main did not have, a merge base of its second parent and develop's tip that its
-# first parent does not hold, and picked onto main where none has. Develop's side
-# taken for picked would let a version change that reached develop during a release
+# from develop where a merge on that stretch brought main a commit of develop's
+# first-parent line that main did not have (a merge base of its second parent and
+# develop's tip, on that line, that its first parent does not hold), and picked
+# onto main where none has. A commit of a branch merged into develop and into main
+# (a hotfix's fix merged, not picked) is held by develop but is no commit a release
+# was cut from. Develop's side taken for picked would let a version change that reached develop during a release
 # pass unseen, so a question git cannot answer returns 2, never "picked".
 release_source() {  # $1 = the tag's commit, $2 = develop's tip; prints the develop commit
                     # the newest such release on the tag's first-parent line that $2 does
                     # not hold was cut from, or nothing for a release picked onto main;
                     # returns 2 where git cannot answer
-  local merges m bases d rc
+  local merges m bases d rc line
   merges=$(git rev-list --first-parent --merges "$1" --not "$2") || return 2
+  line=$(git rev-list --first-parent "$2") || return 2
   for m in $merges; do
     rc=0; bases=$(git merge-base --all "$m^2" "$2") || rc=$?
     case "$rc" in
@@ -410,6 +414,7 @@ release_source() {  # $1 = the tag's commit, $2 = develop's tip; prints the deve
       *) return 2 ;;
     esac
     for d in $bases; do
+      grep -xF -- "$d" >/dev/null <<<"$line" || continue
       rc=0; git merge-base --is-ancestor "$d" "$m^1" || rc=$?
       case "$rc" in
         0) ;;
