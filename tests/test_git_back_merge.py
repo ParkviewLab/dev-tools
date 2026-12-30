@@ -234,7 +234,7 @@ class HappyPaths(BackMergeCase):
         self.sb.update_gh_state(protection=None)
         result = self.back_merge()
         self.assertOk(result)
-        self.assertIn("develop's protection cannot be read", result.stdout)
+        self.assertIn("the develop branch names no required check", result.stdout)
 
     def test_every_gh_call_names_the_repository(self):
         self.make("pyproject")
@@ -457,13 +457,76 @@ class TheRelease(BackMergeCase):
             self.assertNotIn("back-merge pull request", result.stderr)
             self.assertNotIn("merge --no-ff origin/main", result.stderr)
 
-    def test_an_unreadable_merge_setting_is_not_taken_for_not_switched(self):
-        # GitHub returns allow_merge_commit only to a caller with admin rights
+    def test_an_unanswered_merge_setting_is_not_taken_for_not_switched(self):
         self.make("pyproject")
-        self.sb.update_gh_state(admin=False)
+        self.sb.update_gh_state(merge_setting_unread=True)
         result = self.back_merge()
-        self.assertRefused(result, "admin rights")
+        self.assertRefused(result, "read no mergeCommitAllowed setting")
         self.assertNotIn("does not allow merge commits", result.stderr)
+
+
+class WriteAccount(BackMergeCase):
+    """An account with the Write role and no admin rights: the protection endpoint
+    answers it 404 or 403, so the required checks are read from the develop branch,
+    and whether develop requires up-to-date branches stays unread."""
+
+    def make(self, kind="pyproject", checks=None, **state):
+        r = super().make(kind)
+        st = self.sb.gh_state()
+        st.update(admin=False, **state)
+        st["checks"].update(checks or {})
+        self.sb.set_gh_state(st)
+        return r
+
+    def test_it_lands_with_no_admin_rights(self):
+        r = self.make()
+        result = self.back_merge()
+        self.assertOk(result)
+        self.assertTrue(self.is_ancestor(r.tag_commit, self.origin("rev-parse", "develop")))
+        self.assertIn("waiting for the required checks the develop branch names", result.stdout)
+        self.assertNoResidue()
+
+    def test_a_403_is_read_as_a_404_is(self):
+        self.make(protection_status=403)
+        result = self.back_merge()
+        self.assertOk(result)
+        self.assertIn("waiting for the required checks the develop branch names", result.stdout)
+        self.assertNotIn("retrying", result.stdout)
+
+    def test_develop_moving_during_the_checks_rebuilds_after_the_refused_merge(self):
+        self.make(checks={"move_develop_on": [1]})
+        result = self.back_merge()
+        self.assertOk(result)
+        self.assertIn("develop has moved beyond #7's head; rebuilding (1 of 3)", result.stdout)
+        self.assertEqual(len([c for c in self.sb.gh_state()["calls"] if c[:2] == ["pr", "merge"]]), 2)
+        self.assertEqual(self.origin("show", "develop:moved-1.txt"), "moved-1")
+        self.assertNoResidue()
+
+    def test_develop_moving_every_time_still_gives_up_after_three_rebuilds(self):
+        self.make(checks={"move_develop_always": True})
+        result = self.back_merge()
+        self.assertRefused(result, "rebuilt 3 times")
+        self.assertEqual(self.sb.gh_state()["prs"][0]["state"], "OPEN")
+
+    def test_a_failing_check_that_is_not_required_does_not_stop_it(self):
+        self.make(checks={"result": {"no-version-change": "pass", "test": "pass", "lint": "fail"}})
+        self.assertOk(self.back_merge())
+
+    def test_a_failing_required_check_stops_it(self):
+        self.make(checks={"result": {"no-version-change": "pass", "test": "fail"}})
+        self.assertRefused(self.back_merge(), "required checks failed: 'test'")
+
+    def test_a_required_check_not_yet_reported_is_waited_for(self):
+        self.make(checks={"result": {"no-version-change": "pass"}})
+        result = self.back_merge(env=SHORT)
+        self.assertRefused(result, "timed out waiting for #7's checks: 'test'")
+        self.assertFalse([c for c in self.sb.gh_state()["calls"] if c[:2] == ["pr", "merge"]])
+
+    def test_a_failed_branch_read_stops_it(self):
+        self.make(fail_branch_read=True)
+        result = self.back_merge()
+        self.assertRefused(result, "gh cannot read develop's protection")
+        self.assertEqual(self.sb.gh_state()["prs"][0]["state"], "OPEN")
 
 
 class ReleasedByPullRequest(BackMergeCase):
@@ -1350,7 +1413,7 @@ class OtherHands(BackMergeCase):
         result = self.back_merge()
         self.assertOk(result)
         self.assertIn("gh cannot read develop's protection (HTTP 502: Bad Gateway); retrying", result.stdout)
-        self.assertNotIn("develop is unprotected", result.stdout)
+        self.assertNotIn("the develop branch names", result.stdout)
         self.assertIn("rebuilding (1 of 3)", result.stdout)
 
     def test_a_persistent_gh_pr_checks_error_is_shown(self):

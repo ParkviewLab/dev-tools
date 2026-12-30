@@ -68,9 +68,12 @@
 # wrong repair there; one whose versions agree is built with git merge --no-ff,
 # and the check passes it where its tree is the automatic merge. Each step first tests whether it
 # has already been done, so a second run after an interruption resumes. A branch
-# that develop has moved beyond is rebuilt from the new develop when a run finds it
-# and, in a repository that requires up-to-date branches, when develop moves while
-# the checks run; it is never updated with GitHub's "Update branch". A repository
+# that develop has moved beyond is rebuilt from the new develop when a run finds
+# it; when develop moves while the checks run, where the repository requires
+# up-to-date branches; and, where that requirement cannot be read, when GitHub
+# then refuses the merge. It is never updated with GitHub's "Update branch". No
+# step needs admin rights: the Write role reads the merge setting and the
+# required checks, pushes the branch and merges its pull request. A repository
 # that does not yet allow merge commits
 # still ends its release with the direct back-merge; there the command refuses and
 # quotes the released handbook. See the handbook's releases.md and branching.md.
@@ -210,10 +213,10 @@ quote_transition() {  # the released handbook's text for a repository not yet sw
   fi
 }
 step "3. the switch"
-AMC="$(gh api "repos/$SLUG" --jq .allow_merge_commit)" || die "gh cannot read $SLUG's settings"
+AMC="$(gh repo view "$SLUG" --json mergeCommitAllowed --jq .mergeCommitAllowed)" || die "gh cannot read $SLUG's settings"
 case "$AMC" in
   true|false) ;;
-  *) die "gh read no allow_merge_commit setting for $SLUG ('$AMC'); GitHub returns it only to a caller with admin rights on the repository" ;;
+  *) die "gh read no mergeCommitAllowed setting for $SLUG ('$AMC'); taken for 'not switched', it would give the wrong recipe" ;;
 esac
 if [[ "$AMC" != true ]]; then
   {
@@ -615,9 +618,12 @@ EOF
 # develop's protection, in one read: whether it requires up-to-date branches, then
 # its required checks, one per line (a matrix job's name holds a comma). On an HTTP
 # error gh prints the response body on stdout, so success is read from its exit
-# status; a 404 means develop is unprotected or gh lacks admin rights, and any
-# other failure is retried, since taking it for no protection would merge on
-# whatever checks happened to report.
+# status. The protection endpoint answers 404 or 403 to an account without admin
+# rights, as it does (404) for an unprotected develop: there the required checks
+# are read from the branch itself, which such an account may read, and whether
+# develop requires up-to-date branches stays unread. Any other failure, and a
+# failure of the branch read, is retried, since taking it for no protection would
+# merge on whatever checks happened to report.
 read_protection() {
   local out attempt
   for attempt in 1 2 3 4 5; do
@@ -628,9 +634,15 @@ read_protection() {
       if [[ "$out" == *$'\n'* ]]; then CONTEXTS="${out#*$'\n'}"; else CONTEXTS=""; fi
       return 0
     fi
-    if grep -F '(HTTP 404)' "$SCRATCH/protection" >/dev/null; then
-      STRICT=false; CONTEXTS=""
-      say "develop's protection cannot be read (develop is unprotected, or gh lacks admin rights): waiting for every check reported on #$PR_NUM"
+    if grep -E '\(HTTP 40[34]\)' "$SCRATCH/protection" >/dev/null \
+       && out="$(gh api "repos/$SLUG/branches/develop" \
+                   --jq '(.protection.required_status_checks.contexts // [])[]' 2>"$SCRATCH/protection")"; then
+      STRICT=unread; CONTEXTS="$out"
+      if [[ -n "$CONTEXTS" ]]; then
+        say "waiting for the required checks the develop branch names; whether develop requires up-to-date branches is not read"
+      else
+        say "the develop branch names no required check: waiting for every check reported on #$PR_NUM"
+      fi
       return 0
     fi
     say "gh cannot read develop's protection ($(awk 'NR==1' "$SCRATCH/protection")); retrying"
@@ -721,7 +733,7 @@ while :; do
   step "12. merge #$PR_NUM"
   if gh pr merge "$PR_NUM" --merge --match-head-commit "$HEAD_SHA"; then break; fi
   if landed; then say "gh reported a failure, but $TAG has reached origin/develop"; break; fi
-  if [[ "$STRICT" == true ]] && ! ancestor origin/develop "$HEAD_SHA"; then
+  if [[ "$STRICT" != false ]] && ! ancestor origin/develop "$HEAD_SHA"; then
     rebuild_again "develop has moved beyond #$PR_NUM's head"; continue
   fi
   line="$(gh pr view "$PR_NUM" --json state,headRefOid --jq '[.state, .headRefOid] | @tsv' || true)"

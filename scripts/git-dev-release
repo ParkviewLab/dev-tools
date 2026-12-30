@@ -145,13 +145,13 @@ case "$origin_url" in
        || { echo "git dev-release: gh cannot name the repository; is gh logged in?" >&2; exit 1; } ;;
 esac
 slug="${slug%.git}"
-allowed="$(gh api "repos/$slug" --jq .allow_merge_commit)" \
+allowed="$(gh repo view "$slug" --json mergeCommitAllowed --jq .mergeCommitAllowed)" \
   || { echo "git dev-release: gh cannot read $slug's settings" >&2; exit 1; }
-# GitHub returns the setting only to a caller with admin rights; read as "not
-# switched", a missing one would let the command push to develop (as git back-merge)
+# this read needs no admin rights; an unanswered setting read as "not switched"
+# would let the command push to develop (as git back-merge)
 case "$allowed" in
   true|false) ;;
-  *) echo "git dev-release: gh read no allow_merge_commit setting for $slug ('$allowed'); GitHub returns it only to a caller with admin rights on the repository" >&2; exit 1 ;;
+  *) echo "git dev-release: gh read no mergeCommitAllowed setting for $slug ('$allowed'); taken for 'not switched', it would push to develop" >&2; exit 1 ;;
 esac
 SWITCHED_DIRECT=0
 if [[ "$allowed" == true && "$OPEN" == 1 && "$DIRECT" == 1 ]]; then

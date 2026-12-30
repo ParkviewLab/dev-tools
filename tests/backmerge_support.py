@@ -396,7 +396,9 @@ def push_develop_commit(tag):
 cmd = argv[:2]
 
 if cmd == ["repo", "view"]:
-    emit({"nameWithOwner": st["repo"]})
+    # mergeCommitAllowed is answered to any caller; merge_setting_unread gives null
+    emit({"nameWithOwner": st["repo"],
+          "mergeCommitAllowed": None if st.get("merge_setting_unread") else st["allow_merge_commit"]})
 
 if argv[:1] == ["api"]:
     path = argv[1]
@@ -404,11 +406,18 @@ if argv[:1] == ["api"]:
     if path == "repos/" + st["repo"]:
         emit({"full_name": st["repo"], **({"allow_merge_commit": st["allow_merge_commit"]} if admin else {})})
     if path == "repos/%s/branches/develop/protection" % st["repo"]:
+        if st.get("protection_status") == 403:
+            api_error("Resource not accessible by integration", 403)
         if not admin:
             api_error("Not Found", 404)
         if st.get("protection") is None:
             api_error("Branch not protected", 404)
         emit({"required_status_checks": st["protection"]})
+    if path == "repos/%s/branches/develop" % st["repo"]:   # readable without admin rights
+        if st.get("fail_branch_read"):
+            api_error("Server Error", 502)
+        required = (st.get("protection") or {}).get("contexts", [])
+        emit({"name": "develop", "protection": {"required_status_checks": {"contexts": required}}})
     api_error("Not Found", 404)
 
 if cmd == ["run", "list"]:
