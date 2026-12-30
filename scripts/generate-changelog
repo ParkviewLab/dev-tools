@@ -68,11 +68,11 @@ out and the warnings go to standard error; no job summary is written.
 
 With --reuse-committed, which a release workflow that still writes the
 changelog passes, generate first looks in CHANGELOG.md on origin/main: when a
-section for the tag is already there, it writes that section to release-body.md unchanged, reads nothing from GitHub,
-makes no model call, and says so. A re-run of a release job whose section was
-committed before the job failed therefore creates the Release from the
-committed text, and the two published forms agree. Without the option the
-section is always built afresh.
+section for the tag is already there, it writes that section to release-body.md
+unchanged, reads nothing from GitHub, makes no model call, and says so. A
+re-run of a release job whose section was committed before the job failed
+therefore creates the Release from the committed text, and the two published
+forms agree. Without the option the section is always built afresh.
 
 The section
 -----------
