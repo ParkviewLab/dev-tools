@@ -208,6 +208,20 @@ class HappyPaths(BackMergeCase):
         self.assertEqual(r.version_at("develop", cwd=r.origin), "0.23.1")
         self.assertNoResidue()
 
+    def test_a_code_repository_whose_release_writes_no_changelog_commit(self):
+        # the changelog is written on develop before the release, so the release job
+        # commits nothing to main: none is waited for, and none is required
+        for kind, placeholder in (("pyproject", "0.1.2.dev0"), ("package", "3.5.2-dev0")):
+            with self.subTest(kind):
+                self.setUp()
+                r = self.make(kind, changelog=False)
+                result = self.back_merge()
+                self.assertOk(result)
+                self.assertIn("the release has concluded", result.stdout)
+                self.assertEqual(r.version_at("develop", cwd=r.origin), placeholder)
+                self.assertNotIn("docs(changelog)", self.origin("log", "--format=%s", "develop"))
+                self.assertNoResidue()
+
     def test_no_feature_during_the_release(self):
         # develop is an ancestor of main: --no-ff must still make the merge
         r = self.make("pyproject", feature_during_release=False)
