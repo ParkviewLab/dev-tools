@@ -31,7 +31,7 @@ A PR can't be merged until the required checks pass (the tests, REUSE, the versi
 
 ## Versioning
 
-The version lives in `VERSION.txt` only; never hard-code it elsewhere, and never type it on a `git tag` line: set it with `git bump` on the release branch. This repository has not yet brought in `tag-on-merge.yml`, so until it does the owner tags the release's merge commit on `main` with `git release`. See the handbook's `releases.md`.
+The version lives in `VERSION.txt` only; never hard-code it elsewhere, and never type it on a `git tag` line: set it with `git bump` on the release branch. After the owner's merge, `tag-on-merge.yml` makes the tag. See the handbook's `releases.md`.
 
 ## Changes to the scripts that workflows run
 
