@@ -29,8 +29,9 @@ Modes
   generate  Read the history at the tag and the repository's merged pull requests,
             ask the model for the Highlights paragraph, and write the complete
             section to release-body.md at the repository root.
-  insert    Put release-body.md into CHANGELOG.md below "## [Unreleased]",
-            creating the file when it is absent. No network. When CHANGELOG.md
+  insert    Put release-body.md into CHANGELOG.md below "## [Unreleased]"
+            (without that heading, above the first version heading, below any
+            preamble), creating the file when it is absent. No network. When CHANGELOG.md
             already holds a section for the tag, it does nothing and says so, so
             a re-run after a partial failure never adds a second section.
   both      generate, then insert (the default).
@@ -58,7 +59,8 @@ paragraph.
 Without --highlights the section's list is printed to standard output, and
 nothing is written. With --highlights FILE the complete section, carrying that
 paragraph and dated today (UTC), is put into CHANGELOG.md below
-"## [Unreleased]", the file being created when it is absent. A section already
+"## [Unreleased]" (without that heading, above the first version heading and
+below any preamble), the file being created when it is absent. A section already
 there for the same tag is replaced, and the rest of the file is left as it is, so
 the command can be run again after a correction on the release branch. Text
 between "## [Unreleased]" and the next "## " heading is refused, with its lines,
@@ -246,6 +248,7 @@ CARRIER_HEADS = ("develop", "main")
 VERSIONED_CARRIER_HEAD = re.compile(r"^(?:release|back-merge)-v[0-9]+\.[0-9]+\.[0-9]+$")
 REMOTE_RE = re.compile(r"github\.com[:/](?P<owner>[^/:]+)/(?P<name>[^/]+?)(?:\.git)?/?$")
 SECTION_HEAD_RE = re.compile(r"^## \[(v\d+\.\d+\.\d+)\]")
+VERSION_HEADING = re.compile(r"^## (?:\[|v\d)", re.MULTILINE)   # "## [v1.2.3]", "## [1.2.3]" or "## v1.2.3"
 
 GROUP_OF_TYPE = {
     "feat": "Features",
@@ -1260,13 +1263,20 @@ def section_of(text: str, tag: str) -> str | None:
 
 
 def insert_section(text: str, section: str) -> str:
-    """The section below "## [Unreleased]"; without that, below the title; else at the top."""
-    m = re.search(r"^## \[Unreleased\][^\n]*(\n|$)", text, flags=re.MULTILINE) or re.search(
-        r"^# [^\n]*(\n|$)", text, flags=re.MULTILINE
-    )
-    head, tail = (text[: m.end()], text[m.end() :]) if m else ("", text)
-    head, tail = head.rstrip("\n"), tail.lstrip("\n")
-    out = (head + "\n\n" if head else "") + section.rstrip("\n") + "\n"
+    """The section below "## [Unreleased]"; without that heading, above the first
+    version heading and so below any preamble, which is left byte for byte; with no
+    version heading either, at the end, above what closes the file."""
+    m = re.search(r"^## \[Unreleased\][^\n]*(\n|$)", text, flags=re.MULTILINE)
+    if m:
+        head, tail = text[: m.end()].rstrip("\n") + "\n\n", text[m.end() :]
+    else:
+        first = VERSION_HEADING.search(text)
+        at = first.start() if first else before_footer(text)
+        head, tail = text[:at], text[at:]
+        if head and not head.endswith("\n\n"):
+            head += "\n" if head.endswith("\n") else "\n\n"
+    tail = tail.lstrip("\n")
+    out = head + section.rstrip("\n") + "\n"
     return out + ("\n" + tail if tail else "")
 
 

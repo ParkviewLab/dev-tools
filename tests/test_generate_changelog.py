@@ -1847,6 +1847,25 @@ class PrepareTests(Fixture):
         self.assertIn("[Unreleased]: https://example.invalid/compare\n", self.changelog())
         self.assertEqual(self.changelog().count("## [v0.2.0]"), 1)
 
+    def test_without_an_unreleased_heading_the_preamble_is_kept_byte_for_byte(self) -> None:
+        preamble = "# Changelog\n\nWritten by hand.  \n\n\n## About\n\nMore by hand.\n\n"
+        path = self.repo.path / "CHANGELOG.md"
+        for newline in ("\n", "\r\n"):
+            for rest in ("## [v0.1.0] - 2026-01-01\n\n- old\n", "## v0.1.0\n\n- old\n", "<!-- the end -->\n", ""):
+                with self.subTest(newline=newline, rest=rest):
+                    head, tail = preamble.replace("\n", newline), rest.replace("\n", newline)
+                    path.write_bytes((head + tail).encode("utf-8"))
+                    written = []
+                    for _ in range(2):
+                        code, out, err = self.write()
+                        self.assertEqual(code, 0, err)
+                        written.append(self.changelog())
+                    self.assertEqual(written[1][: len(head)], head)
+                    self.assertTrue(written[1][len(head) :].startswith("## [v0.2.0] - "), written[1])
+                    self.assertTrue(written[1].endswith(tail), written[1])
+                    self.assertEqual(written[1].count("## [v0.2.0]"), 1)
+                    self.assertEqual(written[1], written[0])
+
     def test_the_section_goes_below_unreleased_dated_today(self) -> None:
         code, out, err = self.write()
         self.assertEqual(code, 0, err)
