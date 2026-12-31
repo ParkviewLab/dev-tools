@@ -36,14 +36,38 @@ jobs:
             echo "no version file: expected pyproject.toml, package.json or VERSION.txt"
             exit 1
           fi
-          # A dev version is never released: the promotion carries develop's
-          # placeholder onto main, and `git bump release` drops it before the tag.
+          # A dev version is never released: the release branch carries develop's
+          # placeholder until `git bump` drops it.
           case "$VERSION" in
             *.dev[0-9]*|*-dev[0-9]*)
-              echo "::error::$FILE version '$VERSION' is a dev version; finalize the cycle with git bump release before tagging"; exit 1 ;;
+              echo "::error::$FILE version '$VERSION' is a dev version; finalize the cycle with git bump release on the release branch"; exit 1 ;;
           esac
           if [ "$TAG" != "$VERSION" ]; then
             echo "tag $TAG != $FILE $VERSION"
+            exit 1
+          fi
+
+      # The release job takes its notes from the tag's section of CHANGELOG.md, so
+      # a missing section, or a missing file, stops the release here, before
+      # anything is published. A repository that keeps no changelog (the documents
+      # target) has neither the file nor a job that reads it.
+      - name: Verify CHANGELOG.md holds the tag's section
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          if [ ! -f CHANGELOG.md ]; then
+            # The release job that reads the file writes its notes to a file of this
+            # name; the bracket keeps this line from matching itself.
+            if grep -q 'release-body[.]md' .github/workflows/release.yml; then
+              echo "::error::no CHANGELOG.md at $TAG, and the release job takes its notes from it"
+              echo "the section is written on the release branch (the handbook's releases.md)"
+              exit 1
+            fi
+            echo "no CHANGELOG.md at $TAG: nothing to check"
+            exit 0
+          fi
+          if ! awk -v head="## [$TAG]" 'index($0, head) == 1 { found = 1 } END { exit !found }' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md holds no section for $TAG"
+            echo "the section is written on the release branch (the handbook's releases.md)"
             exit 1
           fi
 
@@ -52,7 +76,7 @@ jobs:
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "tagged commit $GITHUB_SHA is not on origin/main"
-            echo "release tags must come from main — back-merge through, then re-tag from main"
+            echo "release tags must come from main, where tag-on-merge.yml makes them"
             exit 1
           fi
 
@@ -66,16 +90,15 @@ jobs:
           fi
           if [ "$(printf '%s\n' "$PREV" "$TAG" | sort -V | tail -n 1)" != "$TAG" ]; then
             echo "tag $TAG is not greater than the previous release tag $PREV"
-            echo "versions only ever increase — bump past $PREV, then re-tag from main"
+            echo "versions only ever increase; bump past $PREV on a release branch"
             exit 1
           fi
 
   # Create the GitHub Release for the tag, with GitHub's generated notes. A
-  # documents repository keeps no CHANGELOG.md to generate and commit back to
-  # main, and these notes are its release record: they list every pull request
-  # merged since the previous tag with its link, except the back-merge pull
-  # requests, labelled `release-bookkeeping`, which `.github/release.yml` leaves
-  # out. So the release has no changelog job. Idempotent: a re-run, or a Release
+  # documents repository keeps no CHANGELOG.md, and these notes are its release
+  # record: they list every pull request merged since the previous tag with its
+  # link, except the release and back-merge pull requests, labelled `release-bookkeeping`,
+  # which `.github/release.yml` leaves out. Idempotent: a re-run, or a Release
   # already made by hand, finds it and exits 0.
   release:
     needs: gate
@@ -99,3 +122,36 @@ jobs:
             gh release view "$TAG" >/dev/null 2>&1 && { echo "release $TAG appeared concurrently"; exit 0; }
             exit 1
           fi
+
+  # Tell the organisation's web site that a release is out, so that it rebuilds its
+  # list. The last job: it runs only after the gate, every target job and the job
+  # that creates the Release have succeeded. The token is the release App's, limited
+  # to the site's repository (the handbook's releases.md, "The signal to the web
+  # site"). Only in a repository whose releases the site lists.
+  # The App is installed on the site's repository as well as on this one.
+  site:
+    needs: release
+    # The release is out by now, so a failed signal neither fails the run nor
+    # holds up the back-merge; the site's nightly build brings its list up to date.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Mint the release App's token for the site's repository
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ParkviewLab
+          repositories: parkviewlab.ai
+          permission-contents: write
+
+      - name: Signal the site
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh api -X POST repos/ParkviewLab/parkviewlab.ai/dispatches \
+            -f event_type=release-published \
+            -f "client_payload[repository]=$GITHUB_REPOSITORY" \
+            -f "client_payload[tag]=$GITHUB_REF_NAME"

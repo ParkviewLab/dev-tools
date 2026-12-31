@@ -6,7 +6,14 @@
 #
 # Bumps the version in the repo's source of truth — pyproject.toml, package.json, or
 # VERSION.txt (auto-detected) — git-adds it (+ lockfile if touched), and commits
-# "release v<new>". Does NOT tag — that's `git release`'s job.
+# "release v<new>". Does NOT tag: GitHub makes the tag after the owner merges the
+# release's pull request into main.
+#
+# It commits on whatever branch is checked out: in a release, the release branch
+# release-vX.Y.Z, cut from develop, or from main for a hotfix. Fetch the tags
+# first (git fetch --tags origin): they are made on GitHub, and from a dev version
+# <kind> computes from the last release tag reachable from HEAD. A version whose
+# tag v<new> this clone holds is already released, and is refused.
 #
 #   git bump patch     # 0.1.5 -> 0.1.6
 #   git bump minor     # 0.1.6 -> 0.2.0
@@ -47,7 +54,8 @@ usage: git bump <major|minor|patch|release|<exact-version>>
 
 Bumps the version in the source of truth (pyproject.toml, package.json or
 VERSION.txt, auto-detected), stages it with its lockfile, and commits
-"release v<new>". It does not tag: that is git release's job.
+"release v<new>", on the branch checked out (in a release, release-vX.Y.Z). It
+does not tag: GitHub makes the tag after the release's pull request is merged.
 
   major, minor, patch   increment that part; from a dev version, re-point off the
                         last release tag and finalize
@@ -116,9 +124,15 @@ if [[ "$old" == "$new" ]]; then
   exit 1
 fi
 
+# a branch cut before the last release's back-merge can compute that release again
+if git rev-parse -q --verify "refs/tags/v$new" >/dev/null; then
+  echo "git bump: the tag v$new already exists, so $new is released; nothing was changed (a branch cut before that release's back-merge does not reach its tag: merge develop, or name a later version)" >&2
+  exit 1
+fi
+
 # shellcheck disable=SC2046  # intentional word-split: sot_write may echo two files
 git add $(sot_write "$new")
 git commit -m "release v$new" >/dev/null
 
 echo "bumped $old -> $new and committed"
-echo "next: git release && git push --follow-tags"
+echo "next: the release's pull request into main; the tag is made on GitHub after its merge (git release only where the repository has no tag-on-merge.yml)"

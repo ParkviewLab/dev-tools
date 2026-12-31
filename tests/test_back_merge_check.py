@@ -1251,9 +1251,73 @@ class CopiesAgree(unittest.TestCase):
         self.assertEqual(reader, self.function("_sot.sh", "sot_project_reader"))
 
     def test_the_rule_for_a_release_picked_onto_main(self):
-        ours = self.function("back-merge-check", "release_promotion")
+        ours = self.function("back-merge-check", "release_source")
         self.assertIn("git rev-list --first-parent --merges", ours)
-        self.assertEqual(ours, self.function("git-back-merge", "release_promotion"))
+        self.assertEqual(ours, self.function("git-back-merge", "release_source"))
+
+
+class ReleasedByPullRequest(CheckCase):
+    """The release reaches main by its release branch's pull request: the version and the
+    changelog section come with it, and the lightweight tag is on its merge commit."""
+
+    def setUp(self):
+        self.sb = Sandbox()
+        self.addCleanup(self.sb.cleanup)
+
+    def build(self, kind, **kw):
+        self.repo = r = ReleasedRepo(self.sb, kind, by_pull_request=True, **kw)
+        r.g("fetch", "-q", "origin")
+        return r
+
+    def merge(self, base):
+        g = self.repo.g
+        g("switch", "-q", "-C", "back-merge", base)
+        g("merge", "-q", "--no-ff", "origin/main", "-m", "Back-merge: main → develop")
+        return g("rev-parse", "HEAD")
+
+    def test_the_automatic_merge_passes_with_and_without_the_open_cycle_commit(self):
+        for kind in VERSION_FILES:
+            with self.subTest(kind):
+                self.setUp()
+                r = self.build(kind)
+                base = r.g("rev-parse", "origin/develop")
+                m = self.merge(base)
+                self.assertEqual(r.g("cat-file", "-t", f"refs/tags/{r.tag2}"), "commit")
+                self.assertOutcome(PASS, self.check(base, m, tag=r.tag2), "equals the automatic merge")
+                self.assertTree(self.merge_tree(base, r.tag2), r.g("rev-parse", f"{m}^{{tree}}"))
+                if r.placeholder:
+                    r.set_version(r.releaser, r.placeholder)
+                    r.g("commit", "-q", "-am", f"chore: open {r.placeholder} dev cycle")
+                    self.assertOutcome(PASS, self.check(base, "HEAD", tag=r.tag2), "open-cycle commit")
+
+    def test_a_version_changed_on_develop_is_never_rewritten_to_mains(self):
+        # develop had a release's version when the branch was cut, and changed it after:
+        # the release was cut from develop, so the version lines are not taken from main,
+        # as they would be for a release picked onto main
+        r = self.build("pyproject")
+        r.set_version(r.releaser, "0.1.1.dev1")
+        r.g("commit", "-q", "-am", "build: change the version (#4)")
+        r.g("push", "-q", "origin", "develop")
+        result = self.merge_tree(r.g("rev-parse", "develop"), r.tag2)
+        self.assertEqual(result.returncode, FAIL, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1],
+                         "FAIL: the automatic merge of develop and main conflicts in: pyproject.toml uv.lock")
+
+    def test_a_hotfix_branch_cut_from_main_is_picked_onto_main(self):
+        for kind in ("pyproject", "package"):
+            with self.subTest(kind):
+                self.setUp()
+                r = self.build(kind)
+                r.land_back_merge()
+                r.hotfix()
+                r.g("fetch", "-q", "origin")
+                base = r.g("rev-parse", "origin/develop")
+                result = self.merge_tree(base, r.tag3)
+                self.assertEqual(result.returncode, PASS, result.stdout + result.stderr)
+                self.assertIn("a release picked onto main", result.stdout)
+                tree = result.stdout.splitlines()[-1]
+                m = r.g("commit-tree", tree, "-p", base, "-p", "origin/main", "-m", "Back-merge")
+                self.assertOutcome(PASS, self.check(base, m, tag=r.tag3), "a release picked onto main")
 
 
 if __name__ == "__main__":

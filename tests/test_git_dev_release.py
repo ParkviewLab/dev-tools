@@ -117,6 +117,13 @@ class BeforeTheSwitch(DevReleaseCase):
         self.assertEqual(res.returncode, 0, self.out(res))
         self.assertEqual(r.version_at("develop", cwd=r.origin), "0.1.1.dev1")
 
+    def test_an_account_without_admin_rights_opens_the_cycle(self):
+        r = self.make()
+        self.sb.update_gh_state(admin=False)
+        res = self.dev_release("--open")
+        self.assertEqual(res.returncode, 0, self.out(res))
+        self.assertEqual(r.version_at("develop", cwd=r.origin), "0.1.1.dev1")
+
     def test_dry_run_changes_nothing(self):
         self.make()
         res = self.dev_release("--dry-run", "patch")
@@ -209,13 +216,18 @@ class AfterTheSwitch(DevReleaseCase):
         self.make(workflow=WF_KIND_NESTED, allow_merge_commit=True)
         self.assertRefused(self.dev_release("patch"), "declares no kind input")
 
-    def test_an_unreadable_merge_setting_stops_it(self):
-        # GitHub returns allow_merge_commit only to a caller with admin rights;
+    def test_an_unanswered_merge_setting_stops_it(self):
         # read as "not switched", the command would push to develop
         self.make(allow_merge_commit=True)
-        self.sb.update_gh_state(admin=False)
+        self.sb.update_gh_state(merge_setting_unread=True)
         for args in (("patch",), ("--open",)):
-            self.assertRefused(self.dev_release(*args), "admin rights")
+            self.assertRefused(self.dev_release(*args), "read no mergeCommitAllowed setting")
+
+    def test_an_account_without_admin_rights_gets_the_same_refusals(self):
+        self.make(allow_merge_commit=True)
+        self.sb.update_gh_state(admin=False)
+        self.assertRefused(self.dev_release("patch"), "declares no kind input")
+        self.assertRefused(self.dev_release("--open"), "git back-merge")
 
     def test_no_dev_release_workflow_at_all(self):
         self.make(workflow=None, allow_merge_commit=True)

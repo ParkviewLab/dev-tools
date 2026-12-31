@@ -1768,6 +1768,338 @@ class CommandLineTests(Fixture):
         self.assertTrue(any("::warning::not a command" in ln for ln in lines[start + 2:end]))
 
 
+class PrepareTests(Fixture):
+    """--mode=prepare: the section of a release not yet made."""
+
+    OLD = (
+        "# Changelog\n\nPreamble.\n\n## [Unreleased]\n\n## [v0.1.0] - 2026-01-01\n\n"
+        "### Highlights\n\nOld, with a trailing space. \n\n\n## [v0.0.9] - 2025-12-01\n\n- older\n"
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        r = self.repo
+        r.write("package.json", PACKAGE_JSON.format(version="0.1.0"))
+        r.write("CHANGELOG.md", self.OLD)
+        r.commit("chore: initial commit")
+        r.tag("v0.1.0")
+        r.checkout("develop", new=True)
+        self.squash(1, "feat: greet by name", {"a.py": "1\n"})
+        self.paragraph = self.tmp / "highlights.md"
+        self.paragraph.write_text("Greets by name.\n", encoding="utf-8")
+
+    def prepare(self, tag: str = "v0.2.0", *argv: str) -> tuple[int, str, str]:
+        return self.run_main("--mode=prepare", "--tag", tag, "--repo", str(self.repo.path), *argv)
+
+    def write(self, tag: str = "v0.2.0") -> tuple[int, str, str]:
+        return self.prepare(tag, "--highlights", str(self.paragraph))
+
+    def changelog(self) -> str:
+        return (self.repo.path / "CHANGELOG.md").read_bytes().decode("utf-8")
+
+    def section(self, listing: str, paragraph: str = "Greets by name.", tag: str = "v0.2.0") -> str:
+        today = gc.datetime.now(gc.timezone.utc).date().isoformat()
+        return f"## [{tag}] - {today}\n\n### Highlights\n\n{paragraph}\n\n{listing}\n"
+
+    def test_without_highlights_the_list_is_printed_and_nothing_is_written(self) -> None:
+        summary = self.tmp / "summary.md"
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        os.environ["ANTHROPIC_API_KEY"] = "test-value-not-a-key"
+        stub = StubAnthropic(answer("a paragraph"))
+        with mock.patch.dict(sys.modules, {"anthropic": stub.module()}):
+            code, out, err = self.prepare()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "### Features\n\n- Greet by name (#1)\n")
+        self.assertIn("range v0.1.0..HEAD, 1 commits", err)
+        self.assertEqual(self.changelog(), self.OLD)
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")
+        self.assertFalse(summary.exists())
+        self.assertEqual(stub.calls, [])
+        self.fetch.assert_called_once_with(SLUG)
+
+    def test_text_under_unreleased_is_refused_and_nothing_is_lost(self) -> None:
+        heading = "## [Unreleased]\n"
+        noted = self.OLD.replace(heading, heading + "\n- hand-written note\n")
+        footer = "[Unreleased]: https://example.invalid/compare\n"
+        for text, line in (
+            (noted, "line 7: - hand-written note"),
+            (noted.replace("\n", "\r\n"), "line 7: - hand-written note"),
+            # with no section below, the file's end bounds it, its link references apart
+            ("# Changelog\n\n" + heading + "\n- hand-written note\n\n" + footer, "line 5: - hand-written note"),
+            ("# Changelog\n\n" + heading + "- hand-written note", "line 4: - hand-written note"),
+        ):
+            with self.subTest(text=text):
+                path = self.repo.path / "CHANGELOG.md"
+                path.write_bytes(text.encode("utf-8"))
+                for _ in range(2):
+                    code, out, err = self.write()
+                    self.assertEqual(code, 2, err)
+                    self.assertIn(line, err)
+                    self.assertNotIn("https://example.invalid", err)
+                    self.assertEqual(self.changelog(), text)
+
+    def test_link_references_under_unreleased_alone_are_not_text(self) -> None:
+        text = "# Changelog\n\n## [Unreleased]\n[Unreleased]: https://example.invalid/compare\n"
+        (self.repo.path / "CHANGELOG.md").write_text(text, encoding="utf-8")
+        for _ in range(2):
+            code, out, err = self.write()
+            self.assertEqual(code, 0, err)
+        self.assertIn("[Unreleased]: https://example.invalid/compare\n", self.changelog())
+        self.assertEqual(self.changelog().count("## [v0.2.0]"), 1)
+
+    def test_without_an_unreleased_heading_the_preamble_is_kept_byte_for_byte(self) -> None:
+        preamble = "# Changelog\n\nWritten by hand.  \n\n\n## About\n\nMore by hand.\n\n"
+        path = self.repo.path / "CHANGELOG.md"
+        for newline in ("\n", "\r\n"):
+            for rest in ("## [v0.1.0] - 2026-01-01\n\n- old\n", "## v0.1.0\n\n- old\n", "<!-- the end -->\n", ""):
+                with self.subTest(newline=newline, rest=rest):
+                    head, tail = preamble.replace("\n", newline), rest.replace("\n", newline)
+                    path.write_bytes((head + tail).encode("utf-8"))
+                    written = []
+                    for _ in range(2):
+                        code, out, err = self.write()
+                        self.assertEqual(code, 0, err)
+                        written.append(self.changelog())
+                    self.assertEqual(written[1][: len(head)], head)
+                    self.assertTrue(written[1][len(head) :].startswith("## [v0.2.0] - "), written[1])
+                    self.assertTrue(written[1].endswith(tail), written[1])
+                    self.assertEqual(written[1].count("## [v0.2.0]"), 1)
+                    self.assertEqual(written[1], written[0])
+
+    def test_the_section_goes_below_unreleased_dated_today(self) -> None:
+        code, out, err = self.write()
+        self.assertEqual(code, 0, err)
+        self.assertIn("added the section for v0.2.0", out)
+        section = self.section("### Features\n\n- Greet by name (#1)")
+        self.assertEqual(self.changelog(), self.OLD.replace("## [Unreleased]\n\n", f"## [Unreleased]\n\n{section}\n"))
+        self.assertFalse((self.repo.path / "release-body.md").exists())
+        self.assertNotIn("warning", err)
+
+    def test_run_again_after_another_merge_it_replaces_its_section_and_nothing_else(self) -> None:
+        r = self.repo
+        r.checkout("doc-changelog", new=True)
+        self.assertEqual(self.write()[0], 0)
+        r.commit("docs(changelog): v0.2.0")
+        first = self.changelog()
+        r.checkout("develop")
+        self.squash(2, "fix: survive unicode names", {"b.py": "1\n"})
+        r.checkout("doc-changelog")
+        r.merge("develop", "Merge branch 'develop' into doc-changelog")
+        self.paragraph.write_text("Greets any name.", encoding="utf-8")
+        code, out, err = self.write()
+        self.assertEqual(code, 0, err)
+        self.assertIn("replaced the section for v0.2.0", out)
+        old = self.section("### Features\n\n- Greet by name (#1)")
+        new = self.section(
+            "### Features\n\n- Greet by name (#1)\n\n### Bug fixes\n\n- Survive unicode names (#2)",
+            "Greets any name.",
+        )
+        self.assertEqual(self.changelog(), first.replace(old, new))
+        self.assertEqual(self.changelog().count("## [v0.2.0]"), 1)
+
+    def test_link_references_below_the_last_section_are_kept(self) -> None:
+        footer = (
+            "\n<!-- links -->\n[Unreleased]: https://example.org/compare/v0.1.0...HEAD\n"
+            "[v0.1.0]: https://example.org/releases/v0.1.0\n"
+        )
+        path = self.repo.path / "CHANGELOG.md"
+        for newline in ("\n", "\r\n"):
+            text = ("# Changelog\n\n## [Unreleased]\n\n## [v0.2.0] - 2026-01-02\n\n- stale\n" + footer)
+            path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+            code, out, err = self.write()
+            self.assertEqual(code, 0, err)
+            self.assertIn("replaced the section for v0.2.0", out)
+            expected = ("# Changelog\n\n## [Unreleased]\n\n"
+                        + self.section("### Features\n\n- Greet by name (#1)") + footer)
+            self.assertEqual(self.changelog(), expected.replace("\n", newline))
+
+    def test_crlf_line_endings_are_kept(self) -> None:
+        crlf = self.OLD.replace("\n", "\r\n")
+        (self.repo.path / "CHANGELOG.md").write_bytes(crlf.encode("utf-8"))
+        self.assertEqual(self.write()[0], 0)
+        first = self.changelog()
+        self.assertEqual(first.count("\n"), first.count("\r\n"))
+        self.assertTrue(first.endswith(crlf[crlf.index("## [v0.1.0]") :]))
+        self.assertEqual(self.write()[0], 0)
+        self.assertEqual(self.changelog(), first)
+
+    def test_an_absent_changelog_is_created(self) -> None:
+        (self.repo.path / "CHANGELOG.md").unlink()
+        self.assertEqual(self.write()[0], 0)
+        self.assertEqual(
+            self.changelog(), gc.CHANGELOG_SKELETON + "\n" + self.section("### Features\n\n- Greet by name (#1)")
+        )
+
+    def test_a_section_left_under_another_untagged_number_is_reported(self) -> None:
+        self.assertEqual(self.write("v0.1.1")[0], 0)
+        code, _, err = self.write("v0.2.0")
+        self.assertEqual(code, 0, err)
+        self.assertIn("also holds a section for v0.1.1, which has no tag", err)
+        self.assertNotIn("section for v0.0.9", err)
+
+    def test_an_existing_tag_and_a_lower_version_are_refused(self) -> None:
+        for tag, message in (("v0.1.0", "already exists"), ("v0.0.9", "is not greater than the highest release tag, v0.1.0")):
+            code, out, err = self.write(tag)
+            self.assertEqual((code, out), (2, ""), tag)
+            self.assertIn(message, err)
+        self.assertEqual(self.changelog(), self.OLD)
+
+    def test_an_unusable_highlights_file_is_refused(self) -> None:
+        for text, message in ((" \n\n", "is empty"), ("## A heading\n\nx\n", "holds a '## ' heading")):
+            self.paragraph.write_text(text, encoding="utf-8")
+            code, _, err = self.write()
+            self.assertEqual(code, 2, text)
+            self.assertIn(message, err)
+        code, _, err = self.prepare("v0.2.0", "--highlights", str(self.tmp / "absent"))
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be read", err)
+        self.assertEqual(self.changelog(), self.OLD)
+        self.fetch.assert_not_called()
+
+    def test_the_tag_comes_from_the_option_alone(self) -> None:
+        os.environ["GITHUB_REF"] = "refs/tags/v0.2.0"
+        code, _, err = self.run_main("--mode=prepare", "--repo", str(self.repo.path))
+        self.assertEqual(code, 2)
+        self.assertIn("prepare needs --tag", err)
+
+    def test_the_options_of_one_mode_are_refused_in_another(self) -> None:
+        code, _, err = self.run_main("--mode=generate", "--highlights", "x", "--tag", "v0.1.0")
+        self.assertEqual(code, 2)
+        self.assertIn("--highlights is for --mode=prepare", err)
+        code, _, err = self.prepare("v0.2.0", "--reuse-committed")
+        self.assertEqual(code, 2)
+        self.assertIn("--reuse-committed is for --mode=generate", err)
+
+    def test_a_first_release_is_the_whole_history(self) -> None:
+        self.repo.git("tag", "-d", "v0.1.0")
+        code, out, err = self.prepare("v0.1.0")
+        self.assertEqual(code, 0, err)
+        self.assertIn("range HEAD (the whole history)", err)
+        self.assertIn("- Greet by name (#1)", out)
+        self.assertIn("- chore: initial commit (", out)
+
+    def test_a_changelog_only_pull_request_is_absent_from_the_next_release(self) -> None:
+        r = self.repo
+        r.checkout("doc-changelog-v0.2.0", new=True)
+        self.assertEqual(self.write()[0], 0)
+        r.commit("docs(changelog): v0.2.0")
+        self.real_merge(2, "docs(changelog): v0.2.0", "doc-changelog-v0.2.0", "develop")
+        r.checkout("main")
+        r.merge("develop", "Merge branch 'develop'")
+        r.write("package.json", PACKAGE_JSON.format(version="0.2.0"))
+        r.commit("release v0.2.0")
+        r.tag("v0.2.0")
+        r.checkout("develop")
+        r.checkout("back-merge-v0.2.0", new=True)
+        r.merge("main", "Back-merge: main → develop after v0.2.0")
+        self.real_merge(3, "chore(release): back-merge main into develop after v0.2.0", "back-merge-v0.2.0", "develop")
+        self.squash(4, "fix: survive unicode names", {"b.py": "1\n"})
+        code, out, err = self.prepare("v0.2.1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "### Bug fixes\n\n- Survive unicode names (#4)\n")
+
+
+class ReleaseBranchTests(Fixture):
+    """--mode=prepare on a release branch, release-vX.Y.Z, cut from develop, or from main
+    for a hotfix, whose pull request into main carries the version and the section; the
+    tag is lightweight, on that pull request's merge commit."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        r = self.repo
+        self.version("0.1.0")
+        r.write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n")
+        r.commit("chore: initial commit")
+        r.git("tag", "v0.1.0")
+        r.checkout("develop", new=True)
+        self.version("0.1.1-dev0")
+        r.commit("chore: open 0.1.1-dev0 dev cycle")
+        self.squash(1, "feat: greet by name", {"a.py": "1\n"})
+        self.paragraph = self.tmp / "highlights.md"
+        self.paragraph.write_text("Greets by name.\n", encoding="utf-8")
+
+    def version(self, value: str) -> None:
+        self.repo.write("package.json", PACKAGE_JSON.format(version=value))
+
+    def cut(self, version: str, base: str) -> None:
+        self.repo.checkout(base)
+        self.repo.checkout(f"release-v{version}", new=True)
+
+    def bump(self, version: str) -> None:
+        self.version(version)
+        self.repo.commit(f"release v{version}")
+
+    def prepare(self, version: str, *argv: str) -> str:
+        code, out, err = self.run_main("--mode=prepare", "--tag", f"v{version}", "--repo", str(self.repo.path), *argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def release(self, version: str, number: int) -> None:
+        """The release branch's pull request merged into main, and the tag."""
+        self.real_merge(number, f"release v{version}", f"release-v{version}", "main")
+        self.repo.git("tag", f"v{version}")
+        self.assertEqual(self.repo.git("cat-file", "-t", f"refs/tags/v{version}"), "commit")
+
+    def back_merge(self, version: str, number: int) -> None:
+        r, x, y, z = self.repo, *version.split(".")
+        r.checkout("develop")
+        r.checkout(f"back-merge-v{version}", new=True)
+        r.merge("main", f"Back-merge: main → develop after v{version}")
+        self.bump_dev(f"{x}.{y}.{int(z) + 1}-dev0")
+        self.real_merge(number, f"chore(release): back-merge main into develop after v{version}",
+                        f"back-merge-v{version}", "develop")
+
+    def bump_dev(self, value: str) -> None:
+        self.version(value)
+        self.repo.commit(f"chore: open {value} dev cycle")
+
+    def test_cut_from_develop_the_list_is_what_merged_into_develop_since_the_last_tag(self) -> None:
+        self.cut("0.2.0", "develop")
+        self.bump("0.2.0")
+        self.assertEqual(self.prepare("0.2.0"), "### Features\n\n- Greet by name (#1)\n")
+        self.prepare("0.2.0", "--highlights", str(self.paragraph))
+        self.repo.commit("docs(changelog): v0.2.0")
+        self.release("0.2.0", 2)
+        self.back_merge("0.2.0", 3)
+        self.squash(4, "fix: survive unicode names", {"b.py": "1\n"})
+        self.cut("0.2.1", "develop")
+        self.bump("0.2.1")
+        self.assertEqual(self.prepare("0.2.1"), "### Bug fixes\n\n- Survive unicode names (#4)\n")
+
+    def test_a_correction_on_the_release_branch_joins_the_list_when_prepared_again(self) -> None:
+        self.cut("0.2.0", "develop")
+        self.bump("0.2.0")
+        self.prepare("0.2.0", "--highlights", str(self.paragraph))
+        self.repo.commit("docs(changelog): v0.2.0")
+        self.repo.write("a.py", "2\n")
+        correction = self.repo.commit("fix: greet an empty name")
+        self.assertEqual(
+            self.prepare("0.2.0"),
+            "### Features\n\n- Greet by name (#1)\n\n### Direct commits\n\n"
+            f"- fix: greet an empty name ({correction[:7]})\n",
+        )
+
+    def test_the_release_pull_request_is_not_listed_at_its_own_tag(self) -> None:
+        self.cut("0.2.0", "develop")
+        self.bump("0.2.0")
+        self.release("0.2.0", 2)
+        result = self.build("v0.2.0")
+        self.assertEqual(self.groups(result), {"Features": [1]})
+        self.assertEqual(self.direct(result), [])
+        self.assertEqual(self.kept_out(result), ([2], []))
+
+    def test_a_hotfix_branch_cut_from_main_lists_the_fix_alone(self) -> None:
+        fix = self.squash(2, "fix: survive unicode names", {"b.py": "1\n"})
+        self.cut("0.1.1", "main")
+        self.repo.pick(fix, "-x")
+        self.bump("0.1.1")
+        self.assertEqual(self.prepare("0.1.1"), "### Bug fixes\n\n- Survive unicode names (#2)\n")
+        self.release("0.1.1", 3)
+        result = self.build("v0.1.1")
+        self.assertEqual(self.groups(result), {"Bug fixes": [2]})
+        self.assertEqual(self.kept_out(result), ([3], []))
+
+
 class GitHubReadTests(Fixture):
     """The read through gh, against a stand-in gh on PATH."""
 

@@ -329,6 +329,199 @@ class PinTests(Base):
         self.assertNotIn("dev-tools pin", out)
 
 
+RELEASE_COMMENT = "  # Create the GitHub Release from the tag's section of CHANGELOG.md.\n"
+NEW_FINAL = (
+    "\n" + RELEASE_COMMENT +
+    "  release:\n    needs: [gate, TARGET_JOBS]\n    steps:\n"
+    "      - run: checkout\n"
+    "      # Installers target only: omit this step where the release builds none.\n"
+    "      - name: Download all built installers\n"
+    "        uses: actions/download-artifact@v7\n"
+    "      - name: Create GitHub Release\n        run: create\n"
+)
+
+
+class ReleaseJobTests(Base):
+    """A handbook whose final part's job is `release`; the tests above hold the older `changelog`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.hb / "templates/.github/workflows/release/changelog.yml").write_text(NEW_FINAL)
+
+    def undeclare(self) -> None:
+        (self.repo / ".github/workflows/.assembly.toml").unlink()
+
+    def test_the_final_job_takes_the_targets(self) -> None:
+        self.assertEqual(self.assemble('targets = ["docker", "pypi"]\n')[0], 0)
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "pypi", "release"])
+        self.assertIn("needs: [gate, docker, pypi]", self.release())
+        self.assertNotIn("download-artifact", self.release())
+        self.assertIn("      - run: checkout\n      - name: Create GitHub Release\n", self.release())
+        self.assertEqual(self.check()[0], 0)
+
+    def test_installers_keep_the_download_step(self) -> None:
+        self.assemble('targets = ["installers"]\n')
+        self.assertIn("download-artifact", self.release())
+        self.assertEqual(self.jobs(self.release()), ["gate", "installers", "release"])
+
+    def test_targets_are_read_beside_a_release_job(self) -> None:
+        self.assemble('targets = ["docker"]\n')
+        self.undeclare()
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+        self.assertIn("the targets are read from the workflow (docker)", output)
+
+    def test_a_repositorys_own_build_jobs_are_not_read_as_documents(self) -> None:
+        workflow = "name: Release\njobs:\n  gate:\n  installers-macos:\n  installers-linux:\n  release:\n"
+        (self.repo / ".github/workflows").mkdir(parents=True)
+        self.path().write_text(workflow)
+        status, output = run("--handbook", str(self.hb), "--repo", str(self.repo))
+        self.assertEqual(status, 2, output)
+        self.assertIn("names no target job", output)
+        self.assertEqual(self.release(), workflow)
+
+    def test_re_assembly_replaces_an_older_changelog_job(self) -> None:
+        final = self.hb / "templates/.github/workflows/release/changelog.yml"
+        final.write_text(PARTS["release/changelog.yml"])
+        self.assemble('targets = ["docker"]\n')
+        final.write_text(NEW_FINAL)
+        self.undeclare()
+        status, output = run("--handbook", str(self.hb), "--repo", str(self.repo))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "release"])
+
+    def test_a_slot_under_either_name_covers_the_job(self) -> None:
+        for name in ("changelog", "release"):
+            with self.subTest(name):
+                self.assemble(f'targets = ["docker"]\n[[slots]]\njob = "{name}"\nreason = "x"\n')
+                self.tamper("release.yml", "run: create", "run: create --more")
+                status, output = self.check()
+                self.assertEqual(status, 0, output)
+                self.assertIn("release: differs from its part, declared as a slot", output)
+
+
+class EnvironmentTests(Base):
+    """A slot does not excuse a job's `environment:`."""
+
+    SLOT = 'targets = ["installers"]\ndev = false\n[[slots]]\njob = "installers"\nreason = "no Windows leg"\n'
+
+    def setUp(self) -> None:
+        super().setUp()
+        part = self.hb / "templates/.github/workflows/release/installers.yml"
+        part.write_text(part.read_text().replace("    needs: gate\n", "    needs: gate\n    environment: release\n"))
+
+    def test_an_old_job_restored_without_the_environment_is_drift(self) -> None:
+        """The job as a repository had it before the part named an environment."""
+        self.assemble(self.SLOT)
+        self.tamper("release.yml", "    environment: release\n    steps:\n      - run: installers\n",
+                    "    strategy:\n      matrix:\n        os: [macos-latest, ubuntu-latest]\n"
+                    "    steps:\n      - run: installers --own-signing\n")
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("installers: differs from its part, declared as a slot", output)
+        self.assertIn("installers: `environment:` is absent, the part's is release; a slot does not cover this", output)
+        self.assertNotIn("every difference is a declared slot", output)
+
+    def test_another_environment_is_drift(self) -> None:
+        self.assemble(self.SLOT)
+        self.tamper("release.yml", "    environment: release\n", "    environment:\n      name: staging\n")
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("`environment:` is staging, the part's is release", output)
+
+    def test_the_same_environment_in_the_mapping_form_passes(self) -> None:
+        self.assemble(self.SLOT)
+        self.tamper("release.yml", "    environment: release\n",
+                    "    environment:\n      # the signing keys\n      name: 'release'\n      url: https://example.org\n")
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+
+    def test_the_write_path_says_to_keep_the_environment(self) -> None:
+        _, output = self.assemble(self.SLOT)
+        self.assertIn("release.yml: installers: keep `environment: release` when restoring the slot", output)
+
+
+SITE_PART = (
+    "\n  # Tell the web site of the release.\n"
+    "  site:\n    needs: release\n    environment: release\n    steps:\n      - run: site\n"
+)
+
+
+class SiteTests(Base):
+    """The site job, last, after the job that creates the Release."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        parts = self.hb / "templates/.github/workflows/release"
+        (parts / "changelog.yml").write_text(NEW_FINAL)
+        (parts / "site.yml").write_text(SITE_PART)
+
+    def undeclare(self) -> None:
+        (self.repo / ".github/workflows/.assembly.toml").unlink()
+
+    def test_the_site_job_comes_last_after_release(self) -> None:
+        status, output = self.assemble('targets = ["docker", "installers"]\nsite = true\n')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "installers", "release", "site"])
+        self.assertIn("needs: [gate, docker, installers]", self.release())
+        self.assertTrue(self.release().endswith(SITE_PART))
+        status, output = self.check()
+        self.assertEqual(status, 0, output)
+
+    def test_the_documents_target_takes_the_site_job_too(self) -> None:
+        self.assemble('targets = ["documents"]\nsite = true\n')
+        self.assertEqual(self.jobs(self.release()), ["gate", "release", "site"])
+        self.assertEqual(self.check()[0], 0)
+
+    def test_without_the_key_there_is_no_site_job(self) -> None:
+        self.assemble('targets = ["docker"]\n')
+        self.assertEqual(self.jobs(self.release()), ["gate", "docker", "release"])
+
+    def test_the_site_job_is_read_from_the_workflow(self) -> None:
+        for targets, named in (("docker", "(docker)"), ("documents", "(documents)")):
+            with self.subTest(targets):
+                self.assemble(f'targets = ["{targets}"]\nsite = true\n')
+                self.undeclare()
+                status, output = self.check()
+                self.assertEqual(status, 0, output)
+                self.assertIn(f"{named}, with the site job", output)
+
+    def test_a_missing_site_job_is_reported_under_a_release_slot_too(self) -> None:
+        for slot in ("", '[[slots]]\njob = "release"\nreason = "x"\n'):
+            with self.subTest(slot=slot):
+                self.assemble('targets = ["docker"]\nsite = true\n' + slot)
+                self.tamper("release.yml", SITE_PART, "")
+                status, output = self.check()
+                self.assertEqual(status, 1, output)
+                self.assertIn("release.yml: site: missing", output)
+
+    def test_a_site_job_the_declaration_does_not_name_is_drift(self) -> None:
+        self.assemble('targets = ["docker"]\nsite = true\n')
+        self.declare('targets = ["docker"]\n')
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("not declared", output)
+
+    def test_a_slot_on_the_site_job_keeps_its_environment(self) -> None:
+        self.assemble('targets = ["docker"]\nsite = true\n[[slots]]\njob = "site"\nreason = "x"\n')
+        self.tamper("release.yml", "    environment: release\n    steps:\n      - run: site\n",
+                    "    steps:\n      - run: site --other\n")
+        status, output = self.check()
+        self.assertEqual(status, 1, output)
+        self.assertIn("site: `environment:` is absent, the part's is release", output)
+
+    def test_a_handbook_without_the_part_is_an_error(self) -> None:
+        (self.hb / "templates/.github/workflows/release/site.yml").unlink()
+        status, output = self.assemble('targets = ["docker"]\nsite = true\n')
+        self.assertEqual(status, 2, output)
+        self.assertIn("site.yml is missing", output)
+
+    def test_site_must_be_a_boolean(self) -> None:
+        status, output = self.assemble('targets = ["docker"]\nsite = "yes"\n')
+        self.assertEqual(status, 2, output)
+        self.assertIn("`site` must be true or false", output)
+
+
 class DeclarationErrorTests(Base):
     def assert_declaration_error(self, declaration: str, message: str) -> None:
         status, output = self.assemble(declaration)
