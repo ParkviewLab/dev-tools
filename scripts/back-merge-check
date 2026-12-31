@@ -61,7 +61,7 @@
 #      automatic merge in which the project's version lines of M^1 and of the
 #      merge base are first set to main's version V, and that merge must be
 #      clean. M^1 and M^2 must then have exactly one merge base MB, which is
-#      tested before the release's promotion is sought, and a history with more
+#      tested before the release's source is sought, and a history with more
 #      is refused with that reason. Only the version change the release flow
 #      makes is taken from main: MB's version must be a release R, and M^1's
 #      the next-patch placeholder of R that condition 4 computes, which R's
@@ -81,13 +81,17 @@
 #      as it is.
 #      A release is picked onto main when what the back-merge brings of main's
 #      own history, the tag's first-parent line as far as the base (develop's
-#      tip) holds it, has no merge commit whose second parent the base holds;
-#      where one has, the release was made by promotion, possibly an earlier
-#      release's not yet back-merged, and the automatic merge alone is taken.
-#      The base, not M^1, is develop's side here, so that a head whose merge
-#      has a stale first parent cannot hide a promotion. A first release that
-#      main reached by a fast-forward has no promotion commit on that stretch,
-#      so it counts as picked; the automatic merge, tried first, still passes it.
+#      tip) holds it, has no merge commit that brought main a commit of the
+#      base's first-parent line which main did not have: none of that line under
+#      its second parent and not under its first (a fix merged into develop and
+#      into main is off that line). Where one has, the release
+#      was cut from develop (by a release branch, or by a promotion of develop
+#      itself), possibly an earlier release not yet back-merged, and the
+#      automatic merge alone is taken. The base, not M^1, is develop's side
+#      here, so that a head whose merge has a stale first parent cannot hide
+#      such a release. A first release that main reached by a fast-forward has
+#      no merge commit on that stretch, so it counts as picked; the automatic
+#      merge, tried first, still passes it.
 #   4. The version at M equals main's. Without C, the head's version equals
 #      main's. C is admitted only where the version file is pyproject.toml or
 #      package.json; a repository whose version is in VERSION.txt skips the open
@@ -300,24 +304,33 @@ read_name() {  # $1 = commit, $2 = a name for its reason; sets NAME to the proje
 }
 
 # --- a release picked onto main (condition 3) ---
-# The rule by which a release is picked onto main, in the same text as in
-# git-back-merge (a test holds the two copies equal). What a back-merge brings of
-# main's own history is the tag's first-parent line as far as develop's tip holds
-# it: the release was promoted where a merge on that stretch has a second parent
-# develop holds, and picked onto main where none has. A promotion found where
-# there is none would let a version change that reached develop during a
-# promotion pass unseen, so a question git cannot answer returns 2, never
-# "picked".
-release_promotion() {  # $1 = the tag's commit, $2 = develop's tip; prints the newest merge on
-                       # the tag's first-parent line that $2 does not hold and whose second
-                       # parent it does (the release's promotion), or nothing for a release
-                       # picked onto main; returns 2 where git cannot answer
-  local merges m rc
+# The rule by which a release is cut from develop or picked onto main, in the same
+# text as in git-back-merge (a test holds the two copies equal). A release reaches main by a
+# merge: of the release branch's pull request, or of develop itself in a repository
+# that has not switched to that. What a back-merge brings of main's own history is
+# the tag's first-parent line as far as develop's tip holds it: the release was cut
+# from develop where a merge on that stretch brought main a commit of develop's
+# first-parent line that main did not have, and picked onto main where none has.
+# The newest such commit is the one it was cut from: the newest of that line under
+# the merge's second parent and not under its first, whether the release branch
+# held it from its cut, merged develop again, or merged a correction branch cut
+# from it that develop merged too. A commit of a branch merged into develop and
+# into main (a hotfix's fix merged, not picked) is off that line. Develop's side
+# taken for picked would let a version change that reached develop during a release
+# pass unseen, so a question git cannot answer returns 2, never "picked".
+release_source() {  # $1 = the tag's commit, $2 = develop's tip; prints the develop commit
+                    # the newest such release on the tag's first-parent line that $2 does
+                    # not hold was cut from, or nothing for a release picked onto main;
+                    # returns 2 where git cannot answer
+  local merges line m brought d rc
   merges=$(git rev-list --first-parent --merges "$1" --not "$2") || return 2
+  line=$(git rev-list --first-parent "$2") || return 2
   for m in $merges; do
-    rc=0; git merge-base --is-ancestor "$m^2" "$2" || rc=$?
+    brought=$(git rev-list "$m^2" --not "$m^1") || return 2
+    # the commits of develop's line among those the merge brought, newest first as in line
+    rc=0; d=$(grep -xF -f <(printf '%s\n' "$brought") <<<"$line") || rc=$?
     case "$rc" in
-      0) echo "$m"; return 0 ;;
+      0) echo "${d%%$'\n'*}"; return 0 ;;
       1) ;;
       *) return 2 ;;
     esac
@@ -406,15 +419,15 @@ plain_merge() {  # $1, $2 = the two sides; sets AUTO (the tree), AUTO_RC (0 clea
 }
 # Condition 3's merge for a release picked onto main. It returns 1 where it does
 # not apply: outside tag mode, where the version is in neither pyproject.toml nor
-# package.json, where the tag is not on main's side, or for a release made by
-# promotion. Otherwise it returns 0, having set NORM to the merge's tree, or
+# package.json, where the tag is not on main's side, or for a release cut from
+# develop. Otherwise it returns 0, having set NORM to the merge's tree, or
 # NORM_WHY to the reason there is none. Develop and main must have one merge
-# base, which is tested before the promotion is sought: where there are more, the
-# part of main a back-merge brings can hold an earlier release's promotion that
+# base, which is tested before the release's source is sought: where there are
+# more, the part of main a back-merge brings can hold an earlier release that
 # develop's version has since moved past, and no version comparison or rewrite
 # against one merge base applies.
 picked_tree() {  # $1 = develop's side, $2 = main's side, $3 = develop's tip (the base)
-  local tagc promo bases rc n vmb want vdev mbp dp out
+  local tagc source bases rc n vmb want vdev mbp dp out
   NORM=""; NORM_WHY=""
   [ -n "$TAG" ] || return 1
   case "$KIND" in
@@ -432,8 +445,8 @@ picked_tree() {  # $1 = develop's side, $2 = main's side, $3 = develop's tip (th
     NORM_WHY="develop and main have $n merge bases, and the project's version lines can be set to main's against a single merge base only"
     return 0
   fi
-  promo=$(release_promotion "$tagc" "$3") || die "git cannot read the first-parent line of main below $TAG"
-  [ -z "$promo" ] || return 1
+  source=$(release_source "$tagc" "$3") || die "git cannot read the first-parent line of main below $TAG"
+  [ -z "$source" ] || return 1
   [ -n "$V_MAIN" ] || no_version main "$MAIN" main
   [ "v$V_MAIN" = "$TAG" ] || fail "main's version $V_MAIN is not the tag's ($TAG)"
   V_PICK=$V_MAIN

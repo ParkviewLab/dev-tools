@@ -396,7 +396,9 @@ def push_develop_commit(tag):
 cmd = argv[:2]
 
 if cmd == ["repo", "view"]:
-    emit({"nameWithOwner": st["repo"]})
+    # mergeCommitAllowed is answered to any caller; merge_setting_unread gives null
+    emit({"nameWithOwner": st["repo"],
+          "mergeCommitAllowed": None if st.get("merge_setting_unread") else st["allow_merge_commit"]})
 
 if argv[:1] == ["api"]:
     path = argv[1]
@@ -404,11 +406,18 @@ if argv[:1] == ["api"]:
     if path == "repos/" + st["repo"]:
         emit({"full_name": st["repo"], **({"allow_merge_commit": st["allow_merge_commit"]} if admin else {})})
     if path == "repos/%s/branches/develop/protection" % st["repo"]:
+        if st.get("protection_status") == 403:
+            api_error("Resource not accessible by integration", 403)
         if not admin:
             api_error("Not Found", 404)
         if st.get("protection") is None:
             api_error("Branch not protected", 404)
         emit({"required_status_checks": st["protection"]})
+    if path == "repos/%s/branches/develop" % st["repo"]:   # readable without admin rights
+        if st.get("fail_branch_read"):
+            api_error("Server Error", 502)
+        required = (st.get("protection") or {}).get("contexts", [])
+        emit({"name": "develop", "protection": {"required_status_checks": {"contexts": required}}})
     api_error("Not Found", 404)
 
 if cmd == ["run", "list"]:
@@ -668,6 +677,12 @@ class ReleasedRepo:
     pull request's branch cut from the initial commit, before the cycle opened.
     land_back_merge() then lands v2's back-merge on develop, and hotfix() releases
     a fix picked onto main after it.
+    by_pull_request releases as the process has it: each release is a release
+    branch (release-vX.Y.Z, cut from develop, or from main for a hotfix) holding
+    the bump and the changelog section, merged into main by its pull request,
+    with a lightweight tag on that merge commit; the release workflow commits
+    nothing. release_commits(repo), if given, adds commits to the first such
+    branch after those two, as a review's corrections do.
     `releaser` is a clone used to make the history; `dev` is a clone with develop
     checked out, from which git-back-merge is run.
     """
@@ -682,14 +697,18 @@ class ReleasedRepo:
                  lock_twin: bool = False, lock_project_version: bool = True,
                  project_name: str = "sim-app", crlf: bool = False, pyproject_head: str = "",
                  first_release_by_fast_forward: bool = False, package_nested_version: bool = False,
-                 early_merge: bool = False) -> None:
+                 early_merge: bool = False, by_pull_request: bool = False,
+                 release_commits=None) -> None:
         self.sb, self.kind = sb, kind
+        self.by_pull_request = by_pull_request
         self.project_name, self.crlf, self.pyproject_head = project_name, crlf, pyproject_head
         self.package_nested_version = package_nested_version
         self.lock_bulk, self.lock_twin, self.lock_project_version = lock_bulk, lock_twin, lock_project_version
         self.v1, self.v2, self.placeholder, self.dev1 = self.VERSIONS[kind]
         self.tag1, self.tag2 = "v" + self.v1, "v" + self.v2
         self.changelog = (kind != "version-txt") if changelog is None else changelog
+        if by_pull_request:
+            self.changelog = False   # no release workflow commit: the pull request brings the section
         self.origin = sb.tmp / "origin.git"
         sb.git(sb.tmp, "init", "-q", "--bare", str(self.origin))
         sb.git(self.origin, "symbolic-ref", "HEAD", "refs/heads/develop")
@@ -705,9 +724,13 @@ class ReleasedRepo:
         (r / "app.txt").write_text("line 1\nline 2\nline 3\n")
         self.g("add", "-A")
         self.g("commit", "-q", "-m", "chore: initial commit")
-        if not first_release_by_fast_forward:
-            self.g("tag", "-a", self.tag1, "-m", "Release " + self.tag1)
-        self.g("push", "-q", "origin", "main", "--follow-tags")
+        if by_pull_request:
+            self.g("tag", self.tag1)
+            self.g("push", "-q", "origin", "main", "refs/tags/" + self.tag1)
+        else:
+            if not first_release_by_fast_forward:
+                self.g("tag", "-a", self.tag1, "-m", "Release " + self.tag1)
+            self.g("push", "-q", "origin", "main", "--follow-tags")
         self.g("switch", "-q", "-c", "develop")
         if kind != "version-txt":
             self.set_version(r, self.dev1)
@@ -726,16 +749,20 @@ class ReleasedRepo:
         self.g("commit", "-q", "-am", "feat: feature A (#1)")
         self.g("push", "-q", "origin", "develop")
         self.promoted = self.g("rev-parse", "develop")
-        # the release: promotion, bump, tag, push; then the changelog job's commit
-        self.g("switch", "-q", "main")
-        if first_release_by_fast_forward:
-            self.g("merge", "-q", "--ff-only", "develop")
+        if by_pull_request:
+            self.g("switch", "-q", "-c", f"release-{self.tag2}")
+            self.merge_release(self.v2, f"# Changelog\n\n## [{self.tag2}]\n- feature A\n", release_commits)
         else:
-            self.g("merge", "-q", "--no-ff", "develop", "-m", f"Release: develop → main for {self.tag2}")
-        self.set_version(r, self.v2)
-        self.g("commit", "-q", "-am", f"release {self.tag2}")
-        self.g("tag", "-a", self.tag2, "-m", "Release " + self.tag2)
-        self.g("push", "-q", "origin", "main", "--follow-tags")
+            # the release: promotion, bump, tag, push; then the changelog job's commit
+            self.g("switch", "-q", "main")
+            if first_release_by_fast_forward:
+                self.g("merge", "-q", "--ff-only", "develop")
+            else:
+                self.g("merge", "-q", "--no-ff", "develop", "-m", f"Release: develop → main for {self.tag2}")
+            self.set_version(r, self.v2)
+            self.g("commit", "-q", "-am", f"release {self.tag2}")
+            self.g("tag", "-a", self.tag2, "-m", "Release " + self.tag2)
+            self.g("push", "-q", "origin", "main", "--follow-tags")
         self.tag_commit = self.g("rev-parse", self.tag2 + "^{commit}")
         if self.changelog:
             self.edit(r, "CHANGELOG.md", f"# Changelog\n\n## [{self.tag2}]\n- feature A\n")
@@ -752,6 +779,24 @@ class ReleasedRepo:
             self.g("push", "-q", "origin", "develop")
         self.dev = sb.tmp / "dev"
         sb.git(sb.tmp, "clone", "-q", "--branch", "develop", str(self.origin), str(self.dev))
+
+    def merge_release(self, version: str, section: str, release_commits=None) -> None:
+        """On the checked-out release branch: the bump and the changelog section,
+        then the branch's push, its pull request's merge into main, and a
+        lightweight tag on that merge commit."""
+        g, branch = self.g, f"release-v{version}"
+        self.set_version(self.releaser, version)
+        g("commit", "-q", "-am", f"release v{version}")
+        self.edit(self.releaser, "CHANGELOG.md", section)
+        g("commit", "-q", "-am", f"docs(changelog): v{version}")
+        if release_commits:
+            release_commits(self)
+        g("push", "-q", "origin", branch)
+        g("switch", "-q", "main")
+        g("merge", "-q", "--ff-only", "origin/main")
+        g("merge", "-q", "--no-ff", branch, "-m", f"Release v{version} (#5)")
+        g("tag", f"v{version}")
+        g("push", "-q", "origin", "main", f"refs/tags/v{version}")
 
     def land_back_merge(self, pr: int = 6) -> None:
         """Land v2's back-merge on origin's develop in the shape git back-merge and
@@ -798,13 +843,15 @@ class ReleasedRepo:
         g("switch", "-q", "develop")
 
     def hotfix(self, version: str | None = None, fix: tuple[str, str] = ("fix.txt", "fix\n"),
-               after_fix=None) -> None:
+               after_fix=None, merged: bool = False) -> None:
         """Release a fix picked whole onto main, as the handbook's rule gives it: the
         fix merged into develop by a real merge, as GitHub makes it; on main,
         `git cherry-pick -m 1` of that merge, the bump to the hotfix version (HOTFIX,
         or version), its tag and, where the release writes a changelog, the bot's
         changelog commit. fix is the file the fix writes and its text; after_fix(repo),
-        if given, adds commits to develop after the fix's merge. Sets v3, tag3,
+        if given, adds commits to develop after the fix's merge. With merged (which
+        needs by_pull_request and a back-merged v2), the fix branch is cut from main
+        and merged into develop and into the release branch, not picked. Sets v3, tag3,
         tag3_commit, placeholder3, fix_merge and main_tip, and makes the hotfix the
         release that gh_state describes."""
         g = self.g
@@ -813,28 +860,36 @@ class ReleasedRepo:
         g("fetch", "-q", "origin")
         g("switch", "-q", "develop")
         g("merge", "-q", "--ff-only", "origin/develop")
-        g("switch", "-q", "-c", "fix-x")
+        g("switch", "-q", "-c", "fix-x", *(["origin/main"] if merged else []))
         self.edit(self.releaser, fix[0], fix[1])
         g("add", fix[0])
         g("commit", "-q", "-m", "fix: x")
         g("switch", "-q", "develop")
         g("merge", "-q", "--no-ff", "fix-x", "-m", "fix: x (#8)")
-        g("branch", "-q", "-D", "fix-x")
         self.fix_merge = g("rev-parse", "HEAD")
         if after_fix:
             after_fix(self)
         g("push", "-q", "origin", "develop")
         g("switch", "-q", "main")
         g("merge", "-q", "--ff-only", "origin/main")
-        g("cherry-pick", "-m", "1", self.fix_merge)
-        self.set_version(self.releaser, self.v3)
-        g("commit", "-q", "-am", f"release {self.tag3}")
-        g("tag", "-a", self.tag3, "-m", "Release " + self.tag3)
-        g("push", "-q", "origin", "main", "--follow-tags")
+        section = f"# Changelog\n\n## [{self.tag3}]\n- x\n\n## [{self.tag2}]\n- feature A\n"
+        if self.by_pull_request:
+            g("switch", "-q", "-c", f"release-{self.tag3}")
+        if merged:
+            g("merge", "-q", "--no-ff", "fix-x", "-m", "fix: x (#9)")
+        else:
+            g("cherry-pick", "-m", "1", self.fix_merge)
+        g("branch", "-q", "-D", "fix-x")
+        if self.by_pull_request:
+            self.merge_release(self.v3, section)
+        else:
+            self.set_version(self.releaser, self.v3)
+            g("commit", "-q", "-am", f"release {self.tag3}")
+            g("tag", "-a", self.tag3, "-m", "Release " + self.tag3)
+            g("push", "-q", "origin", "main", "--follow-tags")
         self.tag3_commit = g("rev-parse", self.tag3 + "^{commit}")
         if self.changelog:
-            self.edit(self.releaser, "CHANGELOG.md",
-                      f"# Changelog\n\n## [{self.tag3}]\n- x\n\n## [{self.tag2}]\n- feature A\n")
+            self.edit(self.releaser, "CHANGELOG.md", section)
             g("commit", "-q", "-am", f"docs(changelog): {self.tag3} [skip ci]", env=BOT)
             g("push", "-q", "origin", "main")
         self.main_tip = g("rev-parse", "main")
@@ -898,5 +953,8 @@ class ReleasedRepo:
             "releases": list(dict.fromkeys([self.tag2, tag])), "labels": [], "prs": [], "next_pr": 7,
             "checks": {"pending_polls": 1, "result": {"no-version-change": "pass", "test": "pass", "reuse": "pass"}},
         }
+        if self.by_pull_request:   # the run that made the tag, on the push to main
+            state["runs"].append({"id": 103, "commit": commit, "headBranch": "main", "workflowName": "Tag on merge",
+                                  "conclusion": "success", "jobs": [{"name": "tag", "conclusion": "success"}]})
         state.update(overrides)
         return state

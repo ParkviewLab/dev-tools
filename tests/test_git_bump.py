@@ -186,5 +186,71 @@ class ArgumentTest(BumpCase):
         self.assertEqual((wt / "VERSION.txt").read_text(), "0.1.6\n")
 
 
+class ReleaseBranchTest(BumpCase):
+    """A release is bumped on its branch, release-vX.Y.Z, cut from develop, or from main
+    for a hotfix, where the last release's tag is a lightweight tag on main."""
+
+    def released(self, kind: str) -> Path:
+        """main with v0.1.5 released by a pull request's merge, tagged lightweight, and
+        develop holding it through the back-merge, at its dev placeholder where it has one."""
+        wt = self.repo(kind)
+        g = lambda *a: self.sb.git(wt, *a)
+        g("switch", "-q", "-c", "develop")
+        g("switch", "-q", "main")
+        g("commit", "-q", "--allow-empty", "-m", "Release v0.1.5 (#5)")
+        g("tag", "v0.1.5")
+        g("switch", "-q", "develop")
+        g("merge", "-q", "--no-ff", "main", "-m", "Back-merge: main → develop after v0.1.5")
+        dev = {"pyproject": "0.1.6.dev0", "package": "0.1.6-dev0"}.get(kind)
+        if dev:
+            name, text = VERSION_FILES[kind]
+            (wt / name).write_text(text(dev))
+            g("commit", "-q", "-am", f"chore: open {dev} dev cycle")
+        g("commit", "-q", "--allow-empty", "-m", "feat: since v0.1.5 (#6)")
+        return wt
+
+    def test_a_release_branch_cut_from_develop_is_bumped_from_the_last_release(self):
+        for kind in VERSION_FILES:
+            with self.subTest(kind=kind):
+                self.setUp()
+                wt = self.released(kind)
+                develop = self.sb.git(wt, "rev-parse", "develop")
+                self.sb.git(wt, "switch", "-q", "-c", "release-v0.2.0", "develop")
+                self.assert_bumped(wt, "minor", "0.2.0")
+                self.assertEqual(self.sb.git(wt, "branch", "--show-current"), "release-v0.2.0")
+                self.assertEqual(self.sb.git(wt, "rev-parse", "HEAD^"), develop)
+                self.assertEqual(self.sb.git(wt, "tag", "--list"), "v0.1.5")
+
+    def test_a_version_already_released_is_refused(self):
+        # a branch cut before v0.1.6's back-merge does not reach its tag
+        for kind in VERSION_FILES:
+            with self.subTest(kind=kind):
+                self.setUp()
+                wt = self.released(kind)
+                g = lambda *a: self.sb.git(wt, *a)
+                g("switch", "-q", "main")
+                g("commit", "-q", "--allow-empty", "-m", "Release v0.1.6 (#7)")
+                g("tag", "v0.1.6")
+                g("switch", "-q", "-c", "release-v0.2.0", "develop")
+                before = self.snapshot(wt)
+                for arg in ("patch", "0.1.6"):
+                    r = self.bump(wt, arg)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("the tag v0.1.6 already exists", r.stderr)
+                    self.assertEqual(self.snapshot(wt), before)
+
+    def test_a_hotfix_branch_cut_from_main_is_bumped(self):
+        for kind in VERSION_FILES:
+            with self.subTest(kind=kind):
+                self.setUp()
+                wt = self.released(kind)
+                self.sb.git(wt, "switch", "-q", "-c", "release-v0.1.6", "main")
+                r = self.bump(wt, "patch")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("bumped 0.1.5 -> 0.1.6 and committed", r.stdout)
+                self.assertIn("pull request into main", r.stdout)
+                self.assertNotIn("--follow-tags", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

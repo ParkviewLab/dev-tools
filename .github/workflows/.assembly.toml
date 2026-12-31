@@ -1,0 +1,2 @@
+targets = ["documents"]
+site = true

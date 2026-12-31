@@ -7,9 +7,18 @@
 # The last step of a release in a repository that merges pull requests with merge
 # commits: it brings the release on main back into develop through a pull request
 # that develop's required checks examine (the version guard's back-merge mode among
-# them, in a repository that has switched), rather than by a direct push. Run it from any worktree of the repository, under the
-# release ask, which covers this command's merge of its own pull request and its
-# force push of its own back-merge-<tag> branch, and nothing else.
+# them, in a repository that has switched), rather than by a direct push. The
+# working agent runs it, from any worktree of the repository, once the release
+# workflow is green, as its last step on the release; the command merges its own
+# pull request and force-pushes its own back-merge-<tag> branch, and nothing else.
+# It deletes no release branch: the agent removes release-vX.Y.Z afterwards.
+#
+# The release it brings back reached main by the merge of the release branch's
+# pull request (release-vX.Y.Z, cut from develop, or from main for a hotfix),
+# which carries the version and, where the repository keeps one, the changelog
+# section; the tag, lightweight or annotated, is on that merge commit. A release
+# made by promoting develop itself, with the bump and the tag on main, as in a
+# repository that has not yet brought in that workflow, goes back the same way.
 #
 #   git back-merge             # the newest release tag vX.Y.Z
 #   git back-merge v1.2.3      # a named release tag, which must be main's version
@@ -22,9 +31,11 @@
 # labelled release-bookkeeping, closes any open back-merge pull request of an
 # older tag, waits for develop's required checks, and merges it with --merge
 # --match-head-commit, never --admin. A release picked onto main (a hotfix: a
-# pull request picked with `git cherry-pick -m 1`, then bumped and tagged, so that
-# what the back-merge brings of main's first-parent line holds no promotion) has
-# its merge made otherwise: `git commit-tree` of the tree `back-merge-check
+# fix picked onto main, with `git cherry-pick -m 1`, or onto a release branch cut
+# from main, or merged into both, so that what the back-merge brings of main's
+# first-parent line holds no commit of develop's first-parent line that main did
+# not already have) has its merge made
+# otherwise: `git commit-tree` of the tree `back-merge-check
 # --merge-tree` gives, which in a code repository is the automatic merge with the
 # project's version lines of develop and the merge base set to main's, since the
 # plain merge conflicts on them by construction; the open-cycle commit follows as
@@ -47,20 +58,23 @@
 # back-merge again. A shallow repository is refused at step 1, before anything
 # is compared.
 # Step 7, which refuses a version change that reached develop outside the release
-# flow after a promotion, seeks the promotion on the tag's first-parent line as
-# far as origin/develop holds it, which is what the back-merge brings of main's
-# own history, an earlier release's promotion not yet back-merged included, and it
-# refuses any version difference it finds there, whether or not the merge would
-# conflict. Where develop and main have more than one merge base, the command
-# refuses a picked release whose merge the check does not give, and a promotion
-# whose versions do not agree, naming the exception, since restoring develop's
-# version would be the wrong repair there; a promotion whose versions agree is
-# built with git merge --no-ff, and the check passes it where its tree is the
-# automatic merge. Each step first tests whether it
+# flow during a release cut from develop, seeks the develop commit the release was
+# cut from on the tag's first-parent line as far as origin/develop holds it, which
+# is what the back-merge brings of main's own history, an earlier release not yet
+# back-merged included, and it refuses any difference between the version there
+# and develop's, whether or not the merge would conflict. Where develop and main
+# have more than one merge base, the command refuses a picked release whose merge
+# the check does not give, and a release cut from develop whose versions do not
+# agree, naming the exception, since restoring develop's version would be the
+# wrong repair there; one whose versions agree is built with git merge --no-ff,
+# and the check passes it where its tree is the automatic merge. Each step first tests whether it
 # has already been done, so a second run after an interruption resumes. A branch
-# that develop has moved beyond is rebuilt from the new develop when a run finds it
-# and, in a repository that requires up-to-date branches, when develop moves while
-# the checks run; it is never updated with GitHub's "Update branch". A repository
+# that develop has moved beyond is rebuilt from the new develop when a run finds
+# it; when develop moves while the checks run, where the repository requires
+# up-to-date branches; and, where that requirement cannot be read, when GitHub
+# then refuses the merge. It is never updated with GitHub's "Update branch". No
+# step needs admin rights: the Write role reads the merge setting and the
+# required checks, pushes the branch and merges its pull request. A repository
 # that does not yet allow merge commits
 # still ends its release with the direct back-merge; there the command refuses and
 # quotes the released handbook. See the handbook's releases.md and branching.md.
@@ -200,10 +214,10 @@ quote_transition() {  # the released handbook's text for a repository not yet sw
   fi
 }
 step "3. the switch"
-AMC="$(gh api "repos/$SLUG" --jq .allow_merge_commit)" || die "gh cannot read $SLUG's settings"
+AMC="$(gh repo view "$SLUG" --json mergeCommitAllowed --jq .mergeCommitAllowed)" || die "gh cannot read $SLUG's settings"
 case "$AMC" in
   true|false) ;;
-  *) die "gh read no allow_merge_commit setting for $SLUG ('$AMC'); GitHub returns it only to a caller with admin rights on the repository" ;;
+  *) die "gh read no mergeCommitAllowed setting for $SLUG ('$AMC'); taken for 'not switched', it would give the wrong recipe" ;;
 esac
 if [[ "$AMC" != true ]]; then
   {
@@ -313,14 +327,15 @@ finish() {  # 13. clean up and sync
     say "origin/develop carries $TAG; its version is $(sot_read_at origin/develop "$KIND" || true)"
   fi
   # The open working branches that do not yet contain the new develop: every
-  # branch on origin but the long-lived ones and the back-merge branches, each
+  # branch on origin but the long-lived ones, the back-merge branches and this
+  # release's branch, which is removed after this command, each
   # with its pull request where it has one, and any fork's pull request into develop.
   local prs n head oid cross ref b behind=""
   prs="$(gh pr list --base develop --state open --limit 100 --json number,headRefName,headRefOid,isCrossRepository \
           --jq '.[] | [(.number|tostring), .headRefName, .headRefOid, (.isCrossRepository|tostring)] | @tsv' 2>/dev/null || true)"
   while IFS= read -r ref; do
     b="${ref#refs/remotes/origin/}"
-    case "$b" in HEAD|main|develop|live|staging|back-merge-v*) continue ;; esac
+    case "$b" in HEAD|main|develop|live|staging|back-merge-v*|"release-$TAG") continue ;; esac
     ancestor origin/develop "$ref" && continue
     n="$(printf '%s\n' "$prs" | awk -F"$TAB" -v h="$b" '!f && $2==h && $4=="false"{print $1; f=1}')"
     behind="$behind
@@ -372,64 +387,74 @@ else
 fi
 
 # --- 7 to 9. refuse a known conflict, build, verify and push ---------------------------
-# The rule by which a release is picked onto main, in the same text as in
-# back-merge-check (a test holds the two copies equal). What a back-merge brings of
-# main's own history is the tag's first-parent line as far as develop's tip holds
-# it: the release was promoted where a merge on that stretch has a second parent
-# develop holds, and picked onto main where none has. A promotion found where
-# there is none would let a version change that reached develop during a
-# promotion pass unseen, so a question git cannot answer returns 2, never
-# "picked".
-release_promotion() {  # $1 = the tag's commit, $2 = develop's tip; prints the newest merge on
-                       # the tag's first-parent line that $2 does not hold and whose second
-                       # parent it does (the release's promotion), or nothing for a release
-                       # picked onto main; returns 2 where git cannot answer
-  local merges m rc
+# The rule by which a release is cut from develop or picked onto main, in the same
+# text as in back-merge-check (a test holds the two copies equal). A release reaches main by a
+# merge: of the release branch's pull request, or of develop itself in a repository
+# that has not switched to that. What a back-merge brings of main's own history is
+# the tag's first-parent line as far as develop's tip holds it: the release was cut
+# from develop where a merge on that stretch brought main a commit of develop's
+# first-parent line that main did not have, and picked onto main where none has.
+# The newest such commit is the one it was cut from: the newest of that line under
+# the merge's second parent and not under its first, whether the release branch
+# held it from its cut, merged develop again, or merged a correction branch cut
+# from it that develop merged too. A commit of a branch merged into develop and
+# into main (a hotfix's fix merged, not picked) is off that line. Develop's side
+# taken for picked would let a version change that reached develop during a release
+# pass unseen, so a question git cannot answer returns 2, never "picked".
+release_source() {  # $1 = the tag's commit, $2 = develop's tip; prints the develop commit
+                    # the newest such release on the tag's first-parent line that $2 does
+                    # not hold was cut from, or nothing for a release picked onto main;
+                    # returns 2 where git cannot answer
+  local merges line m brought d rc
   merges=$(git rev-list --first-parent --merges "$1" --not "$2") || return 2
+  line=$(git rev-list --first-parent "$2") || return 2
   for m in $merges; do
-    rc=0; git merge-base --is-ancestor "$m^2" "$2" || rc=$?
+    brought=$(git rev-list "$m^2" --not "$m^1") || return 2
+    # the commits of develop's line among those the merge brought, newest first as in line
+    rc=0; d=$(grep -xF -f <(printf '%s\n' "$brought") <<<"$line") || rc=$?
     case "$rc" in
-      0) echo "$m"; return 0 ;;
+      0) echo "${d%%$'\n'*}"; return 0 ;;
       1) ;;
       *) return 2 ;;
     esac
   done
   return 0
 }
-PROMO=""
+SOURCE=""
 repair_6a() {  # $1 = what was found, $2 = the version to restore; refuses with the version-line repair
-  die "$1. Repair it (the version-line repair; the handbook's releases.md, \"The release's last step: the back-merge pull request\"): one reviewed commit restoring develop's version lines (the version file and its lockfile) to $2, pushed to develop directly (with enforce_admins switched off and on again where administrators are bound); then run git back-merge again."
+  die "$1. Repair it (the version-line repair; the handbook's releases.md, \"The release's last step: the back-merge pull request\"): one reviewed commit restoring develop's version lines (the version file and its lockfile) to $2, pushed to develop directly by the owner (with enforce_admins switched off and on again where administrators are bound); then run git back-merge again."
 }
 # The exception, the direct back-merge (the handbook's releases.md, "The release's
 # last step: the back-merge pull request"), with its procedure: one text wherever a
 # refusal names it, since a refusal states its full repair (ruled on 2026-09-26).
 refuse_exception() {  # $1 = what was found; refuses with the exception and its procedure
-  die "$1. Nothing is pushed. Its back-merge is the exception, the direct back-merge (the handbook's releases.md, \"The release's last step: the back-merge pull request\"): in the develop worktree, bring main and develop up to date and run git merge --no-ff main; resolve the version lines to main's release version, $V_MAIN, and every other conflict by hand; commit the merge; then, in a code repository, run git dev-release --open --direct, which writes the next placeholder and pushes both commits in one push, or, in a VERSION.txt repository, push develop. Where administrators are bound, switch enforce_admins off before that push and on again after it."
+  die "$1. Nothing is pushed. Its back-merge is the exception, the direct back-merge (the handbook's releases.md, \"The release's last step: the back-merge pull request\"), made by the owner: in the develop worktree, bring main and develop up to date and run git merge --no-ff main; resolve the version lines to main's release version, $V_MAIN, and every other conflict by hand; commit the merge; then, in a code repository, run git dev-release --open --direct, which writes the next placeholder and pushes both commits in one push, or, in a VERSION.txt repository, push develop. Where administrators are bound, switch enforce_admins off before that push and on again after it."
 }
 refuse_version_conflict() {  # 7.
-  local p2 v_promo v_dev bases rc n
-  # The promotion is sought on the tag's first-parent line as far as origin/develop
-  # holds it, which is what the back-merge brings of main's own history. A release
-  # picked onto main has none; its merge, and so whatever its merge bases allow, is
-  # back-merge-check's to give (step 8).
-  PROMO="$(release_promotion "$TAGC" origin/develop)" || die "git cannot read the first-parent line of main below $TAG"
-  if [[ -z "$PROMO" ]]; then
-    say "$TAG is a release picked onto main: what the back-merge brings of main holds no promotion to compare"
+  local v_cut v_dev bases rc n
+  # The develop commit the release was cut from is sought on the tag's first-parent
+  # line as far as origin/develop holds it, which is what the back-merge brings of
+  # main's own history. A release picked onto main has none; its merge, and so
+  # whatever its merge bases allow, is back-merge-check's to give (step 8).
+  SOURCE="$(release_source "$TAGC" origin/develop)" || die "git cannot read the first-parent line of main below $TAG"
+  if [[ -z "$SOURCE" ]]; then
+    say "$TAG is a release picked onto main: what the back-merge brings of main holds nothing of develop's to compare"
     return 0
   fi
-  p2="$(git rev-parse "$PROMO^2")"
-  v_promo="$(sot_read_at "$p2" "$KIND")" || die "cannot read the project's own version develop was promoted at ($(git rev-parse --short "$p2"))"
+  # The version there, not on the branch that carried the release to main, which
+  # holds the release's own.
+  v_cut="$(sot_read_at "$SOURCE" "$KIND")" || die "cannot read the project's own version where the release was cut from develop ($(git rev-parse --short "$SOURCE"))"
   v_dev="$(sot_read_at origin/develop "$KIND")" || die "cannot read the project's own version on origin/develop"
-  [[ "$v_promo" == "$v_dev" ]] && return 0
+  [[ "$v_cut" == "$v_dev" ]] && return 0
   # A version mismatch. Where develop and main have more than one merge base, the
-  # promotion can be an earlier release's, made from a develop that did not yet hold
+  # release found can be an earlier one, cut from a develop that did not yet hold
   # the back-merge that has since moved its version: restoring develop's version
   # lines, the version-line repair, would be wrong, and the owner ruled the exception.
   rc=0; bases="$(git merge-base --all origin/develop origin/main)" || rc=$?
   (( rc <= 1 )) || die "git merge-base failed ($rc)"
   n="$(printf '%s\n' "$bases" | grep -c . || true)"
-  [[ "$n" == 1 ]] || refuse_exception "origin/develop's version is $v_dev, but develop was promoted at $v_promo, and origin/develop and origin/main have $n merge bases, where restoring develop's version lines would be the wrong repair"
-  repair_6a "origin/develop's version is $v_dev, but develop was promoted at $v_promo: a version change reached develop outside the release flow, whether or not the merge would conflict" "$v_promo"
+  [[ "$n" == 1 ]] || refuse_exception "origin/develop's version is $v_dev, but the release was cut from develop at $v_cut, and origin/develop and origin/main have $n merge bases, where restoring develop's version lines would be the wrong repair"
+  repair_6a "origin/develop's version is $v_dev, but the release was cut from develop at $v_cut: a version change reached develop outside the release flow, whether or not the merge would conflict" "$v_cut"
 }
 picked_merge() {  # 8, for a release picked onto main: prints the merge commit M, whose tree
                   # back-merge-check --merge-tree gives, so that the two apply one rule
@@ -485,7 +510,7 @@ build() {  # 8.
   local base files new m="" how=""
   drop_worktree
   base="$(git rev-parse origin/develop)"
-  if [[ -z "$PROMO" ]]; then
+  if [[ -z "$SOURCE" ]]; then
     m="$(picked_merge)" || exit 1
     how=" (a release picked onto main: the version lines taken from main)"
   fi
@@ -568,10 +593,10 @@ if [[ -z "$PR_NUM" ]]; then
   # misparses when the text holds an apostrophe.
   BODY="The back-merge of $TAG: main's release, brought back into develop.
 
-- \`Back-merge: main → develop after $TAG\`, the merge of origin/main, which carries the release and, where there is one, its changelog commit.
+- \`Back-merge: main → develop after $TAG\`, the merge of origin/main, which carries the release: its version and, where the repository keeps one, its changelog section.
 $cycle_line
 
-The version guard examines it in its back-merge mode (back-merge-check, from dev-tools). The branch is never updated with GitHub's \"Update branch\", which the check refuses; it is refreshed only by running \`git back-merge\` again, which rebuilds it from the newest develop. \`git back-merge\` merges it under the release ask, with \`--merge --match-head-commit\`, once develop's required checks have passed on its head."
+The version guard examines it in its back-merge mode (back-merge-check, from dev-tools). The branch is never updated with GitHub's \"Update branch\", which the check refuses; it is refreshed only by running \`git back-merge\` again, which rebuilds it from the newest develop. \`git back-merge\` merges it, as the last step of the release, with \`--merge --match-head-commit\`, once develop's required checks have passed on its head."
   url="$(gh pr create --base develop --head "$BR" --label "$LABEL" --title "$TITLE" --body "$BODY")" \
     || die "gh could not open the pull request"
   PR_NUM="${url##*/}"
@@ -593,9 +618,12 @@ EOF
 # develop's protection, in one read: whether it requires up-to-date branches, then
 # its required checks, one per line (a matrix job's name holds a comma). On an HTTP
 # error gh prints the response body on stdout, so success is read from its exit
-# status; a 404 means develop is unprotected or gh lacks admin rights, and any
-# other failure is retried, since taking it for no protection would merge on
-# whatever checks happened to report.
+# status. The protection endpoint answers 404 or 403 to an account without admin
+# rights, as it does (404) for an unprotected develop: there the required checks
+# are read from the branch itself, which such an account may read, and whether
+# develop requires up-to-date branches stays unread. Any other failure, and a
+# failure of the branch read, is retried, since taking it for no protection would
+# merge on whatever checks happened to report.
 read_protection() {
   local out attempt
   for attempt in 1 2 3 4 5; do
@@ -606,9 +634,15 @@ read_protection() {
       if [[ "$out" == *$'\n'* ]]; then CONTEXTS="${out#*$'\n'}"; else CONTEXTS=""; fi
       return 0
     fi
-    if grep -F '(HTTP 404)' "$SCRATCH/protection" >/dev/null; then
-      STRICT=false; CONTEXTS=""
-      say "develop's protection cannot be read (develop is unprotected, or gh lacks admin rights): waiting for every check reported on #$PR_NUM"
+    if grep -E '\(HTTP 40[34]\)' "$SCRATCH/protection" >/dev/null \
+       && out="$(gh api "repos/$SLUG/branches/develop" \
+                   --jq '(.protection.required_status_checks.contexts // [])[]' 2>"$SCRATCH/protection")"; then
+      STRICT=unread; CONTEXTS="$out"
+      if [[ -n "$CONTEXTS" ]]; then
+        say "waiting for the required checks the develop branch names; whether develop requires up-to-date branches is not read"
+      else
+        say "the develop branch names no required check: waiting for every check reported on #$PR_NUM"
+      fi
       return 0
     fi
     say "gh cannot read develop's protection ($(awk 'NR==1' "$SCRATCH/protection")); retrying"
@@ -699,7 +733,7 @@ while :; do
   step "12. merge #$PR_NUM"
   if gh pr merge "$PR_NUM" --merge --match-head-commit "$HEAD_SHA"; then break; fi
   if landed; then say "gh reported a failure, but $TAG has reached origin/develop"; break; fi
-  if [[ "$STRICT" == true ]] && ! ancestor origin/develop "$HEAD_SHA"; then
+  if [[ "$STRICT" != false ]] && ! ancestor origin/develop "$HEAD_SHA"; then
     rebuild_again "develop has moved beyond #$PR_NUM's head"; continue
   fi
   line="$(gh pr view "$PR_NUM" --json state,headRefOid --jq '[.state, .headRefOid] | @tsv' || true)"
