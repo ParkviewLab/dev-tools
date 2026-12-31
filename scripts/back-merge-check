@@ -82,9 +82,9 @@
 #      A release is picked onto main when what the back-merge brings of main's
 #      own history, the tag's first-parent line as far as the base (develop's
 #      tip) holds it, has no merge commit that brought main a commit of the
-#      base's first-parent line which main did not have: no merge base of its
-#      second parent and the base, on that line, that its first parent does not
-#      hold (a fix merged into both is off that line). Where one has, the release
+#      base's first-parent line which main did not have: none of that line under
+#      its second parent and not under its first (a fix merged into develop and
+#      into main is off that line). Where one has, the release
 #      was cut from develop (by a release branch, or by a promotion of develop
 #      itself), possibly an earlier release not yet back-merged, and the
 #      automatic merge alone is taken. The base, not M^1, is develop's side
@@ -310,35 +310,30 @@ read_name() {  # $1 = commit, $2 = a name for its reason; sets NAME to the proje
 # that has not switched to that. What a back-merge brings of main's own history is
 # the tag's first-parent line as far as develop's tip holds it: the release was cut
 # from develop where a merge on that stretch brought main a commit of develop's
-# first-parent line that main did not have (a merge base of its second parent and
-# develop's tip, on that line, that its first parent does not hold), and picked
-# onto main where none has. A commit of a branch merged into develop and into main
-# (a hotfix's fix merged, not picked) is held by develop but is no commit a release
-# was cut from. Develop's side taken for picked would let a version change that reached develop during a release
+# first-parent line that main did not have, and picked onto main where none has.
+# The newest such commit is the one it was cut from: the newest of that line under
+# the merge's second parent and not under its first, whether the release branch
+# held it from its cut, merged develop again, or merged a correction branch cut
+# from it that develop merged too. A commit of a branch merged into develop and
+# into main (a hotfix's fix merged, not picked) is off that line. Develop's side
+# taken for picked would let a version change that reached develop during a release
 # pass unseen, so a question git cannot answer returns 2, never "picked".
 release_source() {  # $1 = the tag's commit, $2 = develop's tip; prints the develop commit
                     # the newest such release on the tag's first-parent line that $2 does
                     # not hold was cut from, or nothing for a release picked onto main;
                     # returns 2 where git cannot answer
-  local merges m bases d rc line
+  local merges line m brought d rc
   merges=$(git rev-list --first-parent --merges "$1" --not "$2") || return 2
   line=$(git rev-list --first-parent "$2") || return 2
   for m in $merges; do
-    rc=0; bases=$(git merge-base --all "$m^2" "$2") || rc=$?
+    brought=$(git rev-list "$m^2" --not "$m^1") || return 2
+    # the commits of develop's line among those the merge brought, newest first as in line
+    rc=0; d=$(grep -xF -f <(printf '%s\n' "$brought") <<<"$line") || rc=$?
     case "$rc" in
-      0) ;;
-      1) continue ;;
+      0) echo "${d%%$'\n'*}"; return 0 ;;
+      1) ;;
       *) return 2 ;;
     esac
-    for d in $bases; do
-      grep -xF -- "$d" >/dev/null <<<"$line" || continue
-      rc=0; git merge-base --is-ancestor "$d" "$m^1" || rc=$?
-      case "$rc" in
-        0) ;;
-        1) echo "$d"; return 0 ;;
-        *) return 2 ;;
-      esac
-    done
   done
   return 0
 }

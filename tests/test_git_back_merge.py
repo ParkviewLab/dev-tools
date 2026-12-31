@@ -20,7 +20,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from backmerge_support import FIX_LINE_2, ReleasedRepo, Sandbox, rework_line_2, upgrade_twin
+from backmerge_support import (BASH, FIX_LINE_2, SCRIPTS, ReleasedRepo, Sandbox, next_placeholder, rework_line_2,
+                               upgrade_twin)
 
 RELEASES_MD = """# Versioning & releases
 
@@ -533,8 +534,122 @@ class ReleasedByPullRequest(BackMergeCase):
     """The release reaches main by the merge of its release branch's pull request, with
     a lightweight tag on that merge commit, and no release workflow commits to main."""
 
+    KINDS = ("pyproject", "package", "version-txt")
+
     def assert_lightweight(self, tag):
         self.assertEqual(self.origin("cat-file", "-t", f"refs/tags/{tag}"), "commit")
+
+    def source_of_release(self, r):
+        """What release_source finds for the newest release: a commit, or "" for picked."""
+        text = (SCRIPTS / "git-back-merge").read_text()
+        start = text.index("\nrelease_source() {")
+        fn = text[start:text.index("\n}\n", start) + 3]
+        r.g("fetch", "-q", "origin")
+        return self.sb.run([BASH, "-c", fn + 'release_source "$1" "$2"', "-", r.release_commit, "origin/develop"],
+                           r.releaser).stdout.strip()
+
+    @staticmethod
+    def develop_commit(r, name, message):
+        r.g("switch", "-q", "develop")
+        r.edit(r.releaser, name, name + "\n")
+        r.g("add", name)
+        r.g("commit", "-q", "-m", message)
+        r.g("push", "-q", "origin", "develop")
+        return r.g("rev-parse", "HEAD")
+
+    def correction(self, later: bool):
+        """On the release branch: a correction branch cut from develop, at the release's cut
+        or (later) after develop has moved on, merged into develop and into the release
+        branch. Sets cut_from, the commit it was cut from."""
+        def commits(r):
+            release = r.g("branch", "--show-current")
+            cut = r.g("rev-parse", "HEAD~2")   # below the bump and the changelog section
+            if later:
+                self.develop_commit(r, "meanwhile.txt", "feat: meanwhile (#3)")
+            r.g("switch", "-q", "develop")
+            r.cut_from = r.g("rev-parse", "HEAD")
+            self.assertEqual(r.cut_from == cut, not later)
+            r.g("switch", "-q", "-c", "fix-f")
+            r.edit(r.releaser, "correction.txt", "correction\n")
+            r.g("add", "correction.txt")
+            r.g("commit", "-q", "-m", "fix: a correction")
+            r.g("switch", "-q", "develop")
+            r.g("merge", "-q", "--no-ff", "fix-f", "-m", "fix: a correction (#8)")
+            r.g("push", "-q", "origin", "develop")
+            r.g("switch", "-q", release)
+            r.g("merge", "-q", "--no-ff", "fix-f", "-m", "fix: a correction (#9)")
+            r.g("branch", "-q", "-D", "fix-f")
+        return commits
+
+    def assert_comes_back_from_develop(self, r, source, placeholder):
+        self.assertEqual(self.source_of_release(r), source)
+        self.sb.set_gh_state(r.gh_state())
+        result = self.back_merge()
+        self.assertOk(result)
+        self.assertNotIn("picked onto main", result.stdout)
+        self.assertEqual(r.version_at("develop", cwd=r.origin), placeholder)
+        self.assertTrue(self.is_ancestor(r.release_commit, self.origin("rev-parse", "develop")))
+        self.assertNoResidue()
+
+    def test_a_correction_merged_into_develop_and_the_release_branch(self):
+        for kind in self.KINDS:
+            for later in (False, True):
+                with self.subTest(kind, later=later):
+                    self.setUp()
+                    r = self.make(kind, by_pull_request=True, release_commits=self.correction(later))
+                    self.assert_comes_back_from_develop(r, r.cut_from, r.placeholder or r.v2)
+
+    def test_a_version_change_on_develop_is_refused_despite_a_merged_correction(self):
+        for kind in self.KINDS:
+            for later in (False, True):
+                with self.subTest(kind, later=later):
+                    self.setUp()
+                    r = self.make(kind, by_pull_request=True, release_commits=self.correction(later))
+                    r.set_version(r.releaser, {"pyproject": "0.9.0.dev0", "package": "9.0.0-dev0"}.get(kind, "9.0.0"))
+                    r.g("commit", "-q", "-am", "build: change the version (#4)")
+                    r.g("push", "-q", "origin", "develop")
+                    self.assertRefused(self.back_merge(),
+                                       f"the release was cut from develop at {r.version_at(r.cut_from)}:")
+                    self.assertEqual(self.sb.gh_state()["prs"], [])
+                    self.assertNoResidue()
+
+    def test_a_release_branch_that_merged_develop_again(self):
+        def merge_develop(r):
+            release = r.g("branch", "--show-current")
+            r.newer = self.develop_commit(r, "meanwhile.txt", "feat: meanwhile (#3)")
+            r.g("switch", "-q", release)
+            r.g("merge", "-q", "--no-ff", "develop", "-m", "Merge develop into the release branch")
+
+        for kind in self.KINDS:
+            with self.subTest(kind):
+                self.setUp()
+                r = self.make(kind, by_pull_request=True, release_commits=merge_develop)
+                self.assert_comes_back_from_develop(r, r.newer, r.placeholder or r.v2)
+
+    def test_two_releases_in_a_row(self):
+        # with the first back-merge landed, and without it, where the second release
+        # branch merges main first, as its pull request would otherwise conflict
+        for kind in self.KINDS:
+            for back_merged in (True, False):
+                with self.subTest(kind, back_merged=back_merged):
+                    self.setUp()
+                    r = self.make(kind, by_pull_request=True)
+                    version = r.HOTFIX[kind]
+                    if back_merged:
+                        r.land_back_merge()
+                    r.g("fetch", "-q", "origin")
+                    r.g("switch", "-q", "develop")
+                    r.g("merge", "-q", "--ff-only", "origin/develop")
+                    cut = r.g("rev-parse", "HEAD")
+                    r.g("switch", "-q", "-c", f"release-v{version}")
+                    if not back_merged:
+                        r.g("merge", "-q", "--no-ff", "origin/main", "-m", "Merge main into the release branch")
+                    r.merge_release(version, f"# Changelog\n\n## [v{version}]\n- F\n\n## [{r.tag2}]\n- feature A\n")
+                    r.release_tag, r.release_commit = f"v{version}", r.g("rev-parse", f"v{version}")
+                    r.main_tip = r.g("rev-parse", "main")
+                    r.g("switch", "-q", "develop")
+                    self.assert_comes_back_from_develop(r, cut, next_placeholder(kind, version) if r.placeholder
+                                                        else version)
 
     def test_a_release_branch_cut_from_develop_comes_back(self):
         for kind, placeholder in (("pyproject", "0.1.2.dev0"), ("package", "3.5.2-dev0"), ("version-txt", "0.23.1")):
@@ -580,6 +695,7 @@ class ReleasedByPullRequest(BackMergeCase):
                 r = self.make(kind, by_pull_request=True)
                 r.land_back_merge()
                 r.hotfix(merged=True)
+                self.assertEqual(self.source_of_release(r), "")
                 self.sb.set_gh_state(r.gh_state())
                 result = self.back_merge()
                 self.assertOk(result)
